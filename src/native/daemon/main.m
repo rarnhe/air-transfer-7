@@ -1245,10 +1245,39 @@ static NSArray *ListSyncedPhotoFoldersSync(void) {
             }
 
             long long count = 0;
+            NSMutableArray *assetFiles = [[NSMutableArray alloc] init];
+            NSMutableSet *seenPaths = [[NSMutableSet alloc] init];
             if (rels[@"assets"]) {
                 id assetsRel = [alb valueForKey:@"assets"];
                 if ([assetsRel respondsToSelector:@selector(count)]) {
                     count = (long long)[assetsRel count];
+                }
+                NSArray *orderedAssets = nil;
+                if ([assetsRel isKindOfClass:[NSOrderedSet class]]) {
+                    orderedAssets = [(NSOrderedSet *)assetsRel array];
+                } else if ([assetsRel isKindOfClass:[NSSet class]]) {
+                    orderedAssets = [(NSSet *)assetsRel allObjects];
+                } else if ([assetsRel isKindOfClass:[NSArray class]]) {
+                    orderedAssets = (NSArray *)assetsRel;
+                }
+                for (id aObj in orderedAssets) {
+                    if (![aObj isKindOfClass:[NSManagedObject class]]) continue;
+                    NSManagedObject *assetMo = (NSManagedObject *)aObj;
+                    NSDictionary *aAttrs = assetMo.entity.attributesByName;
+                    NSString *fp = @"";
+                    if (aAttrs[@"directory"] && aAttrs[@"filename"]) {
+                        id dObj = [assetMo valueForKey:@"directory"];
+                        id fObj = [assetMo valueForKey:@"filename"];
+                        if ([dObj isKindOfClass:[NSString class]] && [fObj isKindOfClass:[NSString class]] &&
+                            ((NSString *)dObj).length > 0 && ((NSString *)fObj).length > 0) {
+                            NSString *joined = [(NSString *)dObj stringByAppendingPathComponent:(NSString *)fObj];
+                            fp = [joined hasPrefix:@"/"] ? joined : [@"/var/mobile/Media" stringByAppendingPathComponent:joined];
+                        }
+                    }
+                    if (fp.length > 0 && ![seenPaths containsObject:fp]) {
+                        [seenPaths addObject:fp];
+                        [assetFiles addObject:fp];
+                    }
                 }
             } else if (attrs[@"cachedCount"]) {
                 id cc = [alb valueForKey:@"cachedCount"];
@@ -1260,7 +1289,8 @@ static NSArray *ListSyncedPhotoFoldersSync(void) {
             [result addObject:@{
                 @"id": albId,
                 @"name": title,
-                @"count": @(count)
+                @"count": @(count),
+                @"files": assetFiles
             }];
         }
     };

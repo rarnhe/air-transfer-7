@@ -108,9 +108,90 @@ function makeUniqueStagedFileName(cleanFolder: string, safeName: string): string
   return stem + '-q' + String(new Date().getTime()) + '-' + String(stagedSeq) + ext;
 }
 
+function normalizeIos7AlbumName(relFolder: string): string {
+  var clean = sanitizeRelPath(relFolder);
+  if (!clean) return '';
+  var parts = clean.split('/');
+  var filtered: string[] = [];
+  for (var i = 0; i < parts.length; i++) {
+    var seg = parts[i];
+    if (!seg) continue;
+    if (filtered.length === 0 && (seg.toUpperCase() === 'DCIM' || /^\d{3}APPLE$/i.test(seg))) {
+      continue;
+    }
+    filtered.push(seg);
+  }
+  if (!filtered.length) return '';
+  return filtered[0];
+}
+
+function toSyncedVirtualFolder(albumName: string): string {
+  var clean = sanitizeRelPath(albumName);
+  if (!clean) return '';
+  if (/^\d{3}APPLE\//i.test(clean)) return clean;
+  return '100APPLE/' + clean;
+}
+
 export function createIos7Catalog(rootDir: string, shareTitle?: string): CatalogPort {
   var cleanRoot = normalizeRoot(rootDir);
   var title = shareTitle || getBaseName(cleanRoot) || 'iPad Photos';
+  var cachedSyncedRaw: SyncedAlbumDTO[] | null = null;
+  var cachedSyncedAt = 0;
+
+  function invalidateSyncedCache(): void {
+    cachedSyncedRaw = null;
+    cachedSyncedAt = 0;
+  }
+
+  function getRawSyncedAlbums(): SyncedAlbumDTO[] {
+    if (typeof __ios7ListSyncedAlbums !== 'function') return [];
+    var now = new Date().getTime();
+    if (cachedSyncedRaw && now - cachedSyncedAt < 400) {
+      return cachedSyncedRaw;
+    }
+    try {
+      var raw = __ios7ListSyncedAlbums();
+      cachedSyncedRaw = raw && raw.length ? raw : [];
+      cachedSyncedAt = now;
+      return cachedSyncedRaw;
+    } catch (_e) {
+      return [];
+    }
+  }
+
+  function buildSyncedAlbumMap(base: string): { fileToFolder: { [k: string]: string }; virtualFolders: string[] } {
+    var fileToFolder: { [k: string]: string } = {};
+    var virtualFolders: string[] = [];
+    var raw = getRawSyncedAlbums();
+    if (!raw || !raw.length) {
+      return { fileToFolder: fileToFolder, virtualFolders: virtualFolders };
+    }
+    var baseSlash = base === '/' ? '/' : base + '/';
+    for (var i = 0; i < raw.length; i++) {
+      var alb = raw[i];
+      if (!alb || !alb.name) continue;
+      var vf = toSyncedVirtualFolder(String(alb.name));
+      if (!vf) continue;
+      if (virtualFolders.indexOf(vf) < 0) {
+        virtualFolders.push(vf);
+      }
+      var files = alb.files;
+      if (!files || !files.length) continue;
+      for (var j = 0; j < files.length; j++) {
+        var fp = String(files[j] || '').replace(/\\/g, '/');
+        if (!fp) continue;
+        fileToFolder[fp] = vf;
+        if (startsWithStr(fp, baseSlash)) {
+          fileToFolder[fp.slice(baseSlash.length)] = vf;
+        } else if (startsWithStr(fp, 'DCIM/')) {
+          fileToFolder[fp.slice(5)] = vf;
+        } else if (startsWithStr(fp, '/var/mobile/Media/DCIM/')) {
+          fileToFolder[fp.slice('/var/mobile/Media/DCIM/'.length)] = vf;
+        }
+      }
+    }
+    return { fileToFolder: fileToFolder, virtualFolders: virtualFolders };
+  }
 
   function scan(targetRoot?: string): SharedItem[] {
     var base = normalizeRoot(targetRoot || cleanRoot);
@@ -118,6 +199,7 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
     if (typeof __ios7ListFiles !== 'function') {
       return items;
     }
+    var syncedMap = buildSyncedAlbumMap(base);
 
     function walk(dir: string): void {
       var entries = __ios7ListFiles(dir);
@@ -131,9 +213,11 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
           continue;
         }
         var rel = startsWithStr(full, base + '/') ? full.slice(base.length + 1) : entry.name;
+        var mappedFolder = syncedMap.fileToFolder[full] || syncedMap.fileToFolder[rel] || '';
+        var effectiveRel = mappedFolder ? mappedFolder + '/' + entry.name : rel;
         var size = Number(entry.size) || 0;
         var mtimeMs = Number(entry.mtimeMs) || 0;
-        items.push(describeFile(full, rel, size, mtimeMs));
+        items.push(describeFile(full, effectiveRel, size, mtimeMs));
       }
     }
 
@@ -165,15 +249,27 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
         if (!entry || !entry.name || entry.name.charAt(0) === '.' || !entry.isDirectory) continue;
         var full = entry.path || (dir === '/' ? '/' + entry.name : dir + '/' + entry.name);
         var rel = startsWithStr(full, base + '/') ? full.slice(base.length + 1) : entry.name;
-        folders.push(rel);
+        if (folders.indexOf(rel) < 0) {
+          folders.push(rel);
+        }
         walkDirs(full);
       }
     }
     if (typeof __ios7StatFile === 'function') {
       var st = __ios7StatFile(base);
-      if (!st || !st.exists || !st.isDirectory) return folders;
+      if (st && st.exists && st.isDirectory) {
+        walkDirs(base);
+      }
+    } else {
+      walkDirs(base);
     }
-    walkDirs(base);
+    var syncedMap = buildSyncedAlbumMap(base);
+    for (var si = 0; si < syncedMap.virtualFolders.length; si++) {
+      var vf = syncedMap.virtualFolders[si];
+      if (vf && folders.indexOf(vf) < 0) {
+        folders.push(vf);
+      }
+    }
     folders.sort(compareSharedNames);
     return folders;
   }
@@ -189,6 +285,7 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
       throw new Error('__ios7WriteFileBase64 unavailable');
     }
     var cleanFolder = sanitizeRelPath(relFolder);
+    var mediaAlbum = normalizeIos7AlbumName(cleanFolder);
     var safeName = sanitizeUploadFileName(fileName);
     var relPath = cleanFolder ? cleanFolder + '/' + safeName : safeName;
     var finalFlag = isFinal === undefined ? true : Boolean(isFinal);
@@ -200,9 +297,9 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
     if (kind === 'image' && hasPhotos) {
       route = 'photos-image';
     } else if (kind === 'video') {
-      if (!cleanFolder && hasVideos) {
+      if (!mediaAlbum && hasVideos) {
         route = 'videos';
-      } else if (cleanFolder && hasPhotos) {
+      } else if (mediaAlbum && hasPhotos) {
         route = 'photos-video';
       } else if (hasVideos) {
         route = 'videos';
@@ -214,7 +311,7 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
       if (typeof __ios7Mkdirp === 'function') {
         __ios7Mkdirp(inboxDir);
       }
-      var stagedPath = inboxDir + '/' + makeStagedFileName(cleanFolder, safeName);
+      var stagedPath = inboxDir + '/' + makeStagedFileName(mediaAlbum, safeName);
       var stagedOk = __ios7WriteFileBase64(stagedPath, bodyBase64 || '', append);
       if (!stagedOk) {
         throw new Error('Failed to stage media file: ' + stagedPath);
@@ -228,13 +325,13 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
       try {
         if (route === 'photos-image') {
           effectiveTarget = 'photos';
-          mediaRes = __ios7SaveToPhotos(stagedPath, cleanFolder, false);
+          mediaRes = __ios7SaveToPhotos(stagedPath, mediaAlbum, false);
         } else if (route === 'videos') {
           effectiveTarget = 'videos';
-          mediaRes = __ios7SaveToVideos(stagedPath, safeName, cleanFolder);
+          mediaRes = __ios7SaveToVideos(stagedPath, safeName, mediaAlbum);
         } else {
           effectiveTarget = 'photos';
-          mediaRes = __ios7SaveToPhotos(stagedPath, cleanFolder, true);
+          mediaRes = __ios7SaveToPhotos(stagedPath, mediaAlbum, true);
         }
       } finally {
         if (typeof __ios7DeleteFile === 'function') {
@@ -251,19 +348,21 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
         throw new Error(errMsg);
       }
 
+      invalidateSyncedCache();
       if (mediaRes.target === 'videos') {
         effectiveTarget = 'videos';
       } else if (mediaRes.target === 'photos') {
         effectiveTarget = 'photos';
       }
 
+      var mediaRelPath = mediaAlbum ? toSyncedVirtualFolder(mediaAlbum) + '/' + safeName : safeName;
       var out: WriteChunkResult = {
         fileName: safeName,
-        relPath: relPath,
+        relPath: mediaRelPath,
         target: effectiveTarget
       };
-      if (cleanFolder) {
-        out.album = cleanFolder;
+      if (mediaAlbum) {
+        out.album = mediaAlbum;
       }
       return out;
     }
@@ -300,6 +399,7 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
       throw new Error('__ios7MoveFile unavailable');
     }
     var cleanFolder = sanitizeRelPath(relFolder);
+    var mediaAlbum = normalizeIos7AlbumName(cleanFolder);
     var safeName = sanitizeUploadFileName(fileName);
     var relPath = cleanFolder ? cleanFolder + '/' + safeName : safeName;
     var finalFlag = isFinal === undefined ? true : Boolean(isFinal);
@@ -312,9 +412,9 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
     if (kind === 'image' && (hasPhotos || hasEnqueue)) {
       route = 'photos-image';
     } else if (kind === 'video') {
-      if (!cleanFolder && (hasVideos || hasEnqueue)) {
+      if (!mediaAlbum && (hasVideos || hasEnqueue)) {
         route = 'videos';
-      } else if (cleanFolder && (hasPhotos || hasEnqueue)) {
+      } else if (mediaAlbum && (hasPhotos || hasEnqueue)) {
         route = 'photos-video';
       } else if (hasVideos || hasEnqueue) {
         route = 'videos';
@@ -326,13 +426,13 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
       if (typeof __ios7Mkdirp === 'function') {
         __ios7Mkdirp(inboxDir);
       }
-      var uniqueStagedPath = inboxDir + '/' + makeUniqueStagedFileName(cleanFolder, safeName);
+      var uniqueStagedPath = inboxDir + '/' + makeUniqueStagedFileName(mediaAlbum, safeName);
       if (!append && finalFlag) {
         if (!__ios7MoveFile(tempFilePath, uniqueStagedPath, false)) {
           throw new Error('Failed to stage media file: ' + uniqueStagedPath);
         }
       } else {
-        var stagedPath = inboxDir + '/' + makeStagedFileName(cleanFolder, safeName);
+        var stagedPath = inboxDir + '/' + makeStagedFileName(mediaAlbum, safeName);
         if (!__ios7MoveFile(tempFilePath, stagedPath, append)) {
           throw new Error('Failed to append staged media file: ' + stagedPath);
         }
@@ -344,9 +444,10 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
         }
       }
 
+      var mediaRelPath = mediaAlbum ? toSyncedVirtualFolder(mediaAlbum) + '/' + safeName : safeName;
       var effectiveTarget: 'photos' | 'videos' = route === 'videos' ? 'videos' : 'photos';
       if (hasEnqueue) {
-        var enqRes = __ios7EnqueueMediaImport(uniqueStagedPath, safeName, cleanFolder, route);
+        var enqRes = __ios7EnqueueMediaImport(uniqueStagedPath, safeName, mediaAlbum, route);
         if (!enqRes || !enqRes.ok) {
           if (typeof __ios7DeleteFile === 'function') {
             try { __ios7DeleteFile(uniqueStagedPath); } catch (_de) {}
@@ -354,15 +455,16 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
           var enqErr = enqRes && enqRes.error ? String(enqRes.error) : 'Failed to enqueue media import';
           throw new Error(enqErr);
         }
+        invalidateSyncedCache();
         if (enqRes.target === 'videos') effectiveTarget = 'videos';
         else if (enqRes.target === 'photos') effectiveTarget = 'photos';
         var enqOut: WriteChunkResult = {
           fileName: safeName,
-          relPath: relPath,
+          relPath: mediaRelPath,
           target: effectiveTarget,
           queued: Boolean(enqRes.queued)
         };
-        if (cleanFolder) enqOut.album = cleanFolder;
+        if (mediaAlbum) enqOut.album = mediaAlbum;
         return enqOut;
       }
 
@@ -370,13 +472,13 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
       try {
         if (route === 'photos-image') {
           effectiveTarget = 'photos';
-          mediaRes = __ios7SaveToPhotos(uniqueStagedPath, cleanFolder, false);
+          mediaRes = __ios7SaveToPhotos(uniqueStagedPath, mediaAlbum, false);
         } else if (route === 'videos') {
           effectiveTarget = 'videos';
-          mediaRes = __ios7SaveToVideos(uniqueStagedPath, safeName, cleanFolder);
+          mediaRes = __ios7SaveToVideos(uniqueStagedPath, safeName, mediaAlbum);
         } else {
           effectiveTarget = 'photos';
-          mediaRes = __ios7SaveToPhotos(uniqueStagedPath, cleanFolder, true);
+          mediaRes = __ios7SaveToPhotos(uniqueStagedPath, mediaAlbum, true);
         }
       } finally {
         if (typeof __ios7DeleteFile === 'function') {
@@ -387,14 +489,15 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
         var mErr = mediaRes && mediaRes.error ? String(mediaRes.error) : 'Media library import failed';
         throw new Error(mErr);
       }
+      invalidateSyncedCache();
       if (mediaRes.target === 'videos') effectiveTarget = 'videos';
       else if (mediaRes.target === 'photos') effectiveTarget = 'photos';
       var syncOut: WriteChunkResult = {
         fileName: safeName,
-        relPath: relPath,
+        relPath: mediaRelPath,
         target: effectiveTarget
       };
-      if (cleanFolder) syncOut.album = cleanFolder;
+      if (mediaAlbum) syncOut.album = mediaAlbum;
       return syncOut;
     }
 
@@ -429,7 +532,11 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
     }
     if (typeof __ios7CreatePhotoAlbum === 'function') {
       try {
-        __ios7CreatePhotoAlbum(cleanFolder);
+        var normAlbum = normalizeIos7AlbumName(cleanFolder);
+        if (normAlbum) {
+          __ios7CreatePhotoAlbum(normAlbum);
+          invalidateSyncedCache();
+        }
       } catch (_e) {
         // Best-effort Photos album creation so folder creation in UI still succeeds
       }
@@ -442,6 +549,7 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
     if (!startsWithStr(item.full, cleanRoot === '/' ? '/' : cleanRoot + '/')) {
       return false;
     }
+    invalidateSyncedCache();
     return Boolean(__ios7DeleteFile(item.full));
   }
 
@@ -468,16 +576,19 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
 
   function listSyncedAlbums(): SyncedAlbumDTO[] {
     if (typeof __ios7ListSyncedAlbums !== 'function') return [];
-    var raw = __ios7ListSyncedAlbums();
+    invalidateSyncedCache();
+    var raw = getRawSyncedAlbums();
     var out: SyncedAlbumDTO[] = [];
     if (!raw || !raw.length) return out;
     for (var i = 0; i < raw.length; i++) {
       var item = raw[i];
       if (!item || !item.name) continue;
+      var albName = String(item.name || '');
       out.push({
         id: String(item.id || ''),
-        name: String(item.name || ''),
-        count: Number(item.count) || 0
+        name: albName,
+        count: Number(item.count) || 0,
+        folder: toSyncedVirtualFolder(albName)
       });
     }
     return out;
@@ -488,6 +599,7 @@ export function createIos7Catalog(rootDir: string, shareTitle?: string): Catalog
       return { ok: false, error: '__ios7DeleteSyncedAlbum unavailable' };
     }
     var res = __ios7DeleteSyncedAlbum(String(albumId || ''), String(albumName || ''));
+    invalidateSyncedCache();
     if (!res) return { ok: false, error: 'Empty response from native bridge' };
     return {
       ok: Boolean(res.ok),

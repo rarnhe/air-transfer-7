@@ -928,6 +928,36 @@ static NSDictionary *HandleMoveOp(NSString *reqId, NSDictionary *req) {
     };
 }
 
+static NSString *AssetFilePathFromManagedObject(NSManagedObject *asset) {
+    if (!asset || ![asset isKindOfClass:[NSManagedObject class]]) return @"";
+    NSDictionary *aAttrs = asset.entity.attributesByName;
+    if (aAttrs[@"directory"] && aAttrs[@"filename"]) {
+        id dObj = [asset valueForKey:@"directory"];
+        id fObj = [asset valueForKey:@"filename"];
+        if ([dObj isKindOfClass:[NSString class]] && [fObj isKindOfClass:[NSString class]] &&
+            ((NSString *)dObj).length > 0 && ((NSString *)fObj).length > 0) {
+            NSString *joined = [(NSString *)dObj stringByAppendingPathComponent:(NSString *)fObj];
+            return [joined hasPrefix:@"/"] ? joined : [@"/var/mobile/Media" stringByAppendingPathComponent:joined];
+        }
+    }
+    SEL mainFileUrlSel = NSSelectorFromString(@"mainFileURL");
+    if ([asset respondsToSelector:mainFileUrlSel]) {
+        id urlObj = ((id (*)(id, SEL))[asset methodForSelector:mainFileUrlSel])(asset, mainFileUrlSel);
+        if ([urlObj isKindOfClass:[NSURL class]]) {
+            NSString *p = [(NSURL *)urlObj path];
+            if (p && p.length > 0) return p;
+        }
+    }
+    SEL pathForOrigSel = NSSelectorFromString(@"pathForOriginalFile");
+    if ([asset respondsToSelector:pathForOrigSel]) {
+        id pathObj = ((id (*)(id, SEL))[asset methodForSelector:pathForOrigSel])(asset, pathForOrigSel);
+        if ([pathObj isKindOfClass:[NSString class]] && ((NSString *)pathObj).length > 0) {
+            return (NSString *)pathObj;
+        }
+    }
+    return @"";
+}
+
 static NSDictionary *HandleListOp(NSString *reqId) {
     NSMutableArray *result = [[NSMutableArray alloc] init];
     __block NSString *errMsg = nil;
@@ -969,10 +999,28 @@ static NSDictionary *HandleListOp(NSString *reqId) {
             }
 
             long long count = 0;
+            NSMutableArray *assetFiles = [[NSMutableArray alloc] init];
+            NSMutableSet *seenPaths = [[NSMutableSet alloc] init];
             if (rels[@"assets"]) {
                 id assetsRel = [alb valueForKey:@"assets"];
                 if ([assetsRel respondsToSelector:@selector(count)]) {
                     count = (long long)[assetsRel count];
+                }
+                NSArray *orderedAssets = nil;
+                if ([assetsRel isKindOfClass:[NSOrderedSet class]]) {
+                    orderedAssets = [(NSOrderedSet *)assetsRel array];
+                } else if ([assetsRel isKindOfClass:[NSSet class]]) {
+                    orderedAssets = [(NSSet *)assetsRel allObjects];
+                } else if ([assetsRel isKindOfClass:[NSArray class]]) {
+                    orderedAssets = (NSArray *)assetsRel;
+                }
+                for (id aObj in orderedAssets) {
+                    if (![aObj isKindOfClass:[NSManagedObject class]]) continue;
+                    NSString *fp = AssetFilePathFromManagedObject((NSManagedObject *)aObj);
+                    if (fp.length > 0 && ![seenPaths containsObject:fp]) {
+                        [seenPaths addObject:fp];
+                        [assetFiles addObject:fp];
+                    }
                 }
             } else if (attrs[@"cachedCount"]) {
                 id cc = [alb valueForKey:@"cachedCount"];
@@ -983,7 +1031,8 @@ static NSDictionary *HandleListOp(NSString *reqId) {
             [result addObject:@{
                 @"id": albId,
                 @"name": title,
-                @"count": @(count)
+                @"count": @(count),
+                @"files": assetFiles
             }];
         }
     });

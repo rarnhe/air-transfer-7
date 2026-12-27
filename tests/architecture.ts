@@ -331,8 +331,12 @@ function testClassicJScriptCompilerAndSharedCodecs(): void {
     indexHtml.includes('id="btn-synced-albums"') &&
       indexHtml.includes('id="synced-albums-modal"') &&
       indexHtml.includes('api/synced-albums') &&
-      indexHtml.includes('api/delete-synced-album'),
-    'assets/index.html must expose synced photo folder management UI'
+      indexHtml.includes('api/delete-synced-album') &&
+      indexHtml.includes("grpSynced.label = '独立照片文件夹'") &&
+      indexHtml.includes('function getTopLevelFolderName(') &&
+      indexHtml.includes('function getSyncedAlbumNameForFolder(') &&
+      indexHtml.includes('w11_ios7_last_folder::'),
+    'assets/index.html must expose synced photo folder selector, iOS 7 album normalization, and folder persistence'
   );
   const routerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/core/router.ts'), 'utf8');
   const nodeHttpSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/adapter/node-http.ts'), 'utf8');

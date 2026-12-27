@@ -69,6 +69,8 @@ export interface SyncedAlbumDTO {
   id: string;
   name: string;
   count: number;
+  folder?: string;
+  files?: string[];
 }
 
 export interface DeleteSyncedAlbumResult {

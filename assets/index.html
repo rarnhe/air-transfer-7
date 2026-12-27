@@ -847,7 +847,9 @@ h1{
   };
 
   var syncedAlbums = [];
+  var syncedAlbumsLoaded = false;
   var syncedDeleting = false;
+  var hasRestoredSavedFolder = false;
 
   function el(id) {
     return document.getElementById(id);
@@ -1047,10 +1049,83 @@ h1{
 
   var useBlobMode = supportsBlobDownload();
 
+  function toSyncedVirtualFolder(albumName) {
+    var clean = trimStr(albumName).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (!clean) { return ''; }
+    if (/^\d{3}APPLE\//i.test(clean)) { return clean; }
+    return '100APPLE/' + clean;
+  }
+
+  function getSyncedAlbumNameForFolder(folderVal) {
+    var target = trimStr(folderVal);
+    if (!target || !syncedAlbums || !syncedAlbums.length) { return ''; }
+    var i;
+    for (i = 0; i < syncedAlbums.length; i++) {
+      var alb = syncedAlbums[i];
+      if (!alb || !alb.name) { continue; }
+      var vf = alb.folder ? String(alb.folder) : toSyncedVirtualFolder(alb.name);
+      if (target === vf || target === alb.name) {
+        return String(alb.name);
+      }
+    }
+    return '';
+  }
+
+  function getTopLevelFolderName(relDir) {
+    var clean = String(relDir || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (!clean) { return ''; }
+    var parts = clean.split('/');
+    var i;
+    for (i = 0; i < parts.length; i++) {
+      var seg = trimStr(parts[i]);
+      if (!seg || seg === '.' || seg === '..') { continue; }
+      if (seg.toUpperCase() === 'DCIM' || /^\d{3}APPLE$/i.test(seg)) { continue; }
+      return seg;
+    }
+    return '';
+  }
+
+  function getLastFolderStorageKey() {
+    var pathPart = String((window.location && window.location.pathname) || '/');
+    var titlePart = String(meta.title || '');
+    return 'w11_ios7_last_folder::' + pathPart + '::' + titlePart;
+  }
+
+  function readLastSelectedFolder() {
+    try {
+      if (!window.localStorage || typeof window.localStorage.getItem !== 'function') {
+        return null;
+      }
+      var raw = window.localStorage.getItem(getLastFolderStorageKey());
+      if (raw === null || raw === undefined) { return null; }
+      return String(raw);
+    } catch (e) {}
+    return null;
+  }
+
+  function saveLastSelectedFolder(folderVal) {
+    try {
+      if (window.localStorage && typeof window.localStorage.setItem === 'function') {
+        window.localStorage.setItem(getLastFolderStorageKey(), String(folderVal || ''));
+      }
+    } catch (e) {}
+  }
+
   function updateUploadTargetLabel() {
     var lbl = el('upload-target-label');
     if (lbl) {
-      lbl.textContent = activeFolder ? ('/' + activeFolder) : '根目录 (/)';
+      if (meta.host === 'ios7') {
+        var syncedName = getSyncedAlbumNameForFolder(activeFolder);
+        if (syncedName) {
+          lbl.textContent = '/' + activeFolder + '（独立相簿，散图将追加至此；传文件夹将新建一级独立相簿）';
+        } else if (activeFolder) {
+          lbl.textContent = '/' + activeFolder + '（传文件夹直接建独立相簿，散图进相机胶卷）';
+        } else {
+          lbl.textContent = '根目录 (/) · 传文件夹直接建独立相簿';
+        }
+      } else {
+        lbl.textContent = activeFolder ? ('/' + activeFolder) : '根目录 (/)';
+      }
     }
   }
 
@@ -1146,6 +1221,7 @@ h1{
     var sel = el('folder-select');
     var prev = activeFolder;
     var dirs = [];
+    var syncedByFolder = {};
     var i;
     for (i = 0; i < allFiles.length; i++) {
       var d = allFiles[i].folder;
@@ -1166,18 +1242,85 @@ h1{
         dirs.push(extraFolders[i]);
       }
     }
+    if (meta.host === 'ios7' && syncedAlbums && syncedAlbums.length) {
+      for (i = 0; i < syncedAlbums.length; i++) {
+        var alb = syncedAlbums[i];
+        if (!alb || !alb.name) { continue; }
+        var vf = alb.folder ? String(alb.folder) : toSyncedVirtualFolder(alb.name);
+        if (!vf) { continue; }
+        syncedByFolder[vf] = alb;
+        if (dirs.indexOf(vf) < 0) {
+          dirs.push(vf);
+        }
+      }
+    }
     dirs.sort(compareNatural);
+
+    if (!hasRestoredSavedFolder && dirs.length > 0) {
+      var savedFolder = readLastSelectedFolder();
+      if (savedFolder === null) {
+        hasRestoredSavedFolder = true;
+      } else if (savedFolder === '') {
+        prev = '';
+        hasRestoredSavedFolder = true;
+      } else if (dirs.indexOf(savedFolder) >= 0) {
+        prev = savedFolder;
+        hasRestoredSavedFolder = true;
+      } else if (meta.host !== 'ios7' || syncedAlbumsLoaded) {
+        hasRestoredSavedFolder = true;
+      }
+    }
+
+    var syncedDirs = [];
+    var diskDirs = [];
+    for (i = 0; i < dirs.length; i++) {
+      if (Object.prototype.hasOwnProperty.call(syncedByFolder, dirs[i])) {
+        syncedDirs.push(dirs[i]);
+      } else {
+        diskDirs.push(dirs[i]);
+      }
+    }
+
     sel.innerHTML = '';
     var optAll = document.createElement('option');
     optAll.value = '';
-    optAll.textContent = '全部文件夹 (上传至根目录)';
+    optAll.textContent = meta.host === 'ios7' ? '全部文件夹 (根目录)' : '全部文件夹 (上传至根目录)';
     sel.appendChild(optAll);
-    for (i = 0; i < dirs.length; i++) {
-      var opt = document.createElement('option');
-      opt.value = dirs[i];
-      opt.textContent = dirs[i];
-      sel.appendChild(opt);
+
+    if (syncedDirs.length > 0) {
+      var grpSynced = document.createElement('optgroup');
+      grpSynced.label = '独立照片文件夹';
+      for (i = 0; i < syncedDirs.length; i++) {
+        var sf = syncedDirs[i];
+        var sAlb = syncedByFolder[sf];
+        var sOpt = document.createElement('option');
+        sOpt.value = sf;
+        var sCount = sAlb && typeof sAlb.count === 'number' ? (' (' + sAlb.count + ')') : '';
+        sOpt.textContent = '/' + sf + sCount;
+        grpSynced.appendChild(sOpt);
+      }
+      sel.appendChild(grpSynced);
+
+      if (diskDirs.length > 0) {
+        var grpDisk = document.createElement('optgroup');
+        grpDisk.label = '磁盘文件夹';
+        for (i = 0; i < diskDirs.length; i++) {
+          var dOpt = document.createElement('option');
+          dOpt.value = diskDirs[i];
+          dOpt.textContent = diskDirs[i];
+          grpDisk.appendChild(dOpt);
+        }
+        sel.appendChild(grpDisk);
+      }
+    } else {
+      for (i = 0; i < diskDirs.length; i++) {
+        var opt = document.createElement('option');
+        opt.value = diskDirs[i];
+        opt.textContent = diskDirs[i];
+        sel.appendChild(opt);
+      }
     }
+
     if (dirs.length === 0) {
       sel.style.display = 'none';
       activeFolder = '';
@@ -1797,10 +1940,7 @@ h1{
           el('up-counts').textContent = '已入库 ' + batchTotal + ' · 失败 0 · 共 ' + batchTotal + ' 个文件';
         }
         fetchFileList(false);
-        var syncedModal = el('synced-modal');
-        if (syncedModal && syncedModal.className.indexOf('is-open') >= 0) {
-          fetchSyncedAlbums(false);
-        }
+        fetchSyncedAlbums(false);
       };
       xhr.onerror = xhr.ontimeout = function () {
         if (seq !== upState.importPollSeq || upState.running) { return; }
@@ -1902,6 +2042,9 @@ h1{
       startIos7ImportStatusPolling(upState.queuedCount);
     } else {
       fetchFileList(false);
+      if (meta.host === 'ios7') {
+        fetchSyncedAlbums(false);
+      }
     }
   }
 
@@ -2192,13 +2335,23 @@ h1{
     if (upState.running || !entries || !entries.length) { return; }
     var arr = [];
     var totalBytes = 0;
+    var activeSyncedAlbum = (meta.host === 'ios7') ? getSyncedAlbumNameForFolder(activeFolder) : '';
     var i;
     for (i = 0; i < entries.length; i++) {
       var item = entries[i];
       if (!item || !item.file) { continue; }
       var name = item.name || item.file.name || ('upload_' + (arr.length + 1) + '.bin');
       if (item.relFolder && isIgnoredUploadFileName(name)) { continue; }
-      var relFolder = joinRelFolder(activeFolder || '', item.relFolder || '');
+      var relFolder = '';
+      if (meta.host === 'ios7') {
+        if (item.relFolder) {
+          relFolder = getTopLevelFolderName(item.relFolder);
+        } else {
+          relFolder = activeSyncedAlbum;
+        }
+      } else {
+        relFolder = joinRelFolder(activeFolder || '', item.relFolder || '');
+      }
       totalBytes += (typeof item.file.size === 'number' ? item.file.size : 0);
       arr.push({
         file: item.file,
@@ -2227,7 +2380,7 @@ h1{
     upState.queuedCount = 0;
     upState.uploadedAlbums = [];
     upState.uploadedVideos = [];
-    upState.targetFolder = activeFolder || '';
+    upState.targetFolder = meta.host === 'ios7' ? activeSyncedAlbum : (activeFolder || '');
     upState.xhr = null;
     upState.activeXhrs = [];
     upState.inFlight = 0;
@@ -2678,7 +2831,13 @@ h1{
           var data = JSON.parse(xhr.responseText || '{}');
           if (data && data.ok && data.albums && Object.prototype.toString.call(data.albums) === '[object Array]') {
             syncedAlbums = data.albums;
+            syncedAlbumsLoaded = true;
             updateSyncedAlbumsButton();
+            var beforeFolder = activeFolder;
+            rebuildFolderSelect();
+            if (activeFolder !== beforeFolder) {
+              applyFilter();
+            }
             var modalOpen = el('synced-albums-modal').className.indexOf('is-open') >= 0;
             if (updateModal || modalOpen) {
               if (syncedAlbums.length === 0) {
@@ -2743,6 +2902,11 @@ h1{
             deletedInfo += '（清理 ' + String(res.deletedAssets) + ' 项媒体）';
           }
         } catch (e) {}
+        var delVf = alb.folder ? String(alb.folder) : toSyncedVirtualFolder(alb.name || '');
+        if (activeFolder && (activeFolder === delVf || activeFolder === alb.name)) {
+          activeFolder = '';
+          saveLastSelectedFolder('');
+        }
         setSyncedAlbumsMsg(deletedInfo, false);
         fetchSyncedAlbums(false);
         fetchFileList(false);
@@ -3103,8 +3267,18 @@ h1{
       return;
     }
     var targetFolder = (match.folder && match.folder !== '.') ? match.folder : '';
-    if (activeFolder && activeFolder !== targetFolder) {
+    if (activeFolder !== targetFolder && targetFolder) {
       activeFolder = targetFolder;
+      hasRestoredSavedFolder = true;
+      saveLastSelectedFolder(activeFolder);
+      if (el('folder-select')) {
+        el('folder-select').value = activeFolder;
+      }
+      updateUploadTargetLabel();
+    } else if (activeFolder && activeFolder !== targetFolder) {
+      activeFolder = targetFolder;
+      hasRestoredSavedFolder = true;
+      saveLastSelectedFolder(activeFolder);
       if (el('folder-select')) {
         el('folder-select').value = activeFolder;
       }
@@ -3571,7 +3745,9 @@ h1{
     renderContent(false);
   };
   el('folder-select').onchange = function () {
+    hasRestoredSavedFolder = true;
     activeFolder = el('folder-select').value || '';
+    saveLastSelectedFolder(activeFolder);
     updateUploadTargetLabel();
     applyFilter();
   };

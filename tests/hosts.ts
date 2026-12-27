@@ -474,7 +474,92 @@ function testIos7MediaLibraryRouting(sampleDir: string): void {
       { title: '视频', message: 'demo 已导入视频', album: '', target: 'videos', video: 'demo.mp4' }
     ]);
 
-    // 8. Independent synced photo folders: list & delete accessible from BOTH 127.0.0.1 and LAN 192.168.1.10
+    // 8. Independent synced photo folders: virtual folder mapping in /api/files + album normalization + list/delete on 127.0.0.1 and LAN
+    const syncedDir = path.join(sampleDir, '100APPLE');
+    fs.mkdirSync(syncedDir, { recursive: true });
+    const syncedSampleFile = path.join(syncedDir, 'IMG_SYNC_01.JPG');
+    fs.writeFileSync(syncedSampleFile, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9]));
+    (syncedAlbumsStore[0] as any).files = [syncedSampleFile.split(path.sep).join('/')];
+
+    try {
+      const filesWithSynced = httpHandler!({
+        method: 'GET',
+        url: '/api/files',
+        path: '/api/files',
+        query: '',
+        headers: {},
+        bodyText: '',
+        remoteAddress: '192.168.1.10'
+      });
+      assert.equal(filesWithSynced.status, 200);
+      const filesPayload = JSON.parse(filesWithSynced.bodyText);
+      assert(filesPayload.folders.includes('100APPLE/京都旅行'), 'meta.folders must include virtual synced folder 100APPLE/京都旅行');
+      assert(filesPayload.folders.includes('100APPLE/家庭聚会'), 'meta.folders must include virtual synced folder 100APPLE/家庭聚会');
+      const mappedItem = filesPayload.files.find((f: any) => f.fileName === 'IMG_SYNC_01.JPG');
+      assert(mappedItem, 'Synced asset file must be present in /api/files');
+      assert.equal(mappedItem.folder, '100APPLE/京都旅行', 'Synced asset must be mapped to virtual folder 100APPLE/京都旅行');
+      const mediaPath = mappedItem.url.startsWith('/') ? mappedItem.url : `/${mappedItem.url}`;
+      const mediaCheck = httpHandler!({
+        method: 'GET',
+        url: mediaPath,
+        path: mediaPath,
+        query: '',
+        headers: {},
+        bodyText: '',
+        remoteAddress: '192.168.1.10'
+      });
+      assert.equal(mediaCheck.status, 200);
+      assert.equal(mediaCheck.filePath, syncedSampleFile.split(path.sep).join('/'));
+
+      // 8b. iOS 7 album name normalization: strip 100APPLE prefix & collapse nested subfolders to top-level album name
+      const nestedFolderRes = httpHandler!({
+        method: 'POST',
+        url: `/api/upload?name=nested.jpg&folder=${encodeURIComponent('100APPLE/22/第1章')}&append=0&final=1`,
+        path: '/api/upload',
+        query: `name=nested.jpg&folder=${encodeURIComponent('100APPLE/22/第1章')}&append=0&final=1`,
+        headers: {},
+        bodyText: '',
+        bodyBase64: Buffer.from('nested-img').toString('base64'),
+        remoteAddress: '192.168.1.10'
+      });
+      assert.equal(nestedFolderRes.status, 200);
+      const nestedJson = JSON.parse(nestedFolderRes.bodyText);
+      assert.equal(nestedJson.album, '22');
+      assert.equal(nestedJson.relPath, '100APPLE/22/nested.jpg');
+      assert.equal(photosCalls[photosCalls.length - 1].album, '22');
+
+      const dcimRootImgRes = httpHandler!({
+        method: 'POST',
+        url: '/api/upload?name=camroll.jpg&folder=100APPLE&append=0&final=1',
+        path: '/api/upload',
+        query: 'name=camroll.jpg&folder=100APPLE&append=0&final=1',
+        headers: {},
+        bodyText: '',
+        bodyBase64: Buffer.from('camroll-img').toString('base64'),
+        remoteAddress: '192.168.1.10'
+      });
+      assert.equal(dcimRootImgRes.status, 200);
+      assert.equal(photosCalls[photosCalls.length - 1].album, '');
+
+      const dcimRootVidRes = httpHandler!({
+        method: 'POST',
+        url: '/api/upload?name=movie2.mp4&folder=100APPLE&append=0&final=1',
+        path: '/api/upload',
+        query: 'name=movie2.mp4&folder=100APPLE&append=0&final=1',
+        headers: {},
+        bodyText: '',
+        bodyBase64: Buffer.from('movie2-bytes').toString('base64'),
+        remoteAddress: '192.168.1.10'
+      });
+      assert.equal(dcimRootVidRes.status, 200);
+      assert.equal(JSON.parse(dcimRootVidRes.bodyText).target, 'videos');
+      assert.equal(videosCalls[videosCalls.length - 1].fileName, 'movie2.mp4');
+      assert.equal(videosCalls[videosCalls.length - 1].album, '');
+    } finally {
+      if (fs.existsSync(syncedSampleFile)) fs.unlinkSync(syncedSampleFile);
+      if (fs.existsSync(syncedDir) && fs.readdirSync(syncedDir).length === 0) fs.rmdirSync(syncedDir);
+    }
+
     const listLoop = httpHandler!({
       method: 'GET',
       url: '/api/synced-albums',
@@ -485,7 +570,9 @@ function testIos7MediaLibraryRouting(sampleDir: string): void {
       remoteAddress: '127.0.0.1'
     });
     assert.equal(listLoop.status, 200);
-    assert.equal(JSON.parse(listLoop.bodyText).albums.length, 2);
+    const listLoopJson = JSON.parse(listLoop.bodyText);
+    assert.equal(listLoopJson.albums.length, 2);
+    assert.equal(listLoopJson.albums[0].folder, '100APPLE/京都旅行');
 
     const listLan = httpHandler!({
       method: 'GET',

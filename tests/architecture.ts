@@ -339,8 +339,10 @@ function testClassicJScriptCompilerAndSharedCodecs(): void {
       indexHtml.includes('当前目录：') &&
       indexHtml.includes('（单传照片/视频写入相机胶卷或视频 App，上传文件夹写入独立相簿）') &&
       indexHtml.includes('（照片/视频/文件夹写入当前目录）') &&
-      indexHtml.includes('if (activeFolder && f.folder !== activeFolder) { continue; }'),
-    'assets/index.html must expose synced photo folder selector, distinct iOS/Windows hints, folder-scoped kind counts, and folder persistence'
+      indexHtml.includes('if (activeFolder && f.folder !== activeFolder) { continue; }') &&
+      indexHtml.includes('function syncUploadButtonsState()') &&
+      indexHtml.includes("'追加文件夹'"),
+    'assets/index.html must expose synced photo folder selector, distinct iOS/Windows hints, folder-scoped kind counts, dynamic queue append, and folder persistence'
   );
   const routerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/core/router.ts'), 'utf8');
   const nodeHttpSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/adapter/node-http.ts'), 'utf8');

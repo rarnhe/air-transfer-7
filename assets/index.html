@@ -1194,6 +1194,7 @@ h1{
     }
     el('stage-del').style.display = canWrite ? 'inline-block' : 'none';
     updateUploadTargetLabel();
+    syncUploadButtonsState();
   }
 
   function rebuildFolderSelect() {
@@ -1668,6 +1669,25 @@ h1{
     return null;
   }
 
+  function syncUploadButtonsState() {
+    var uploadBtn = el('btn-upload');
+    var folderBtn = el('btn-upload-folder');
+    if (uploadBtn) {
+      uploadBtn.disabled = albumPushState.running;
+      uploadBtn.textContent = upState.running ? '追加照片 / 视频' : '上传照片 / 视频';
+    }
+    if (folderBtn) {
+      var isIpadAlbumMode = isIosDevice && meta.host !== 'ios7';
+      if (isIpadAlbumMode) {
+        folderBtn.disabled = upState.running || albumPushState.running;
+        folderBtn.textContent = '上传相簿';
+      } else {
+        folderBtn.disabled = albumPushState.running;
+        folderBtn.textContent = upState.running ? '追加文件夹' : '上传文件夹';
+      }
+    }
+  }
+
   function updateUploadPanel(statusText, pct, isError) {
     var panel = el('up-panel');
     panel.className = isError ? 'dl-panel is-upload is-open is-error' : 'dl-panel is-upload is-open';
@@ -1680,8 +1700,7 @@ h1{
     var isBusy = upState.running || albumPushState.running;
     el('btn-up-cancel').className = isBusy ? 'btn btn-danger' : 'btn btn-danger btn-hidden';
     el('btn-up-close').className = isBusy ? 'btn btn-subtle btn-hidden' : 'btn btn-subtle';
-    el('btn-upload').disabled = isBusy;
-    el('btn-upload-folder').disabled = isBusy;
+    syncUploadButtonsState();
   }
 
   function clearUploadStallTimer() {
@@ -2153,7 +2172,7 @@ h1{
         var folderHint = entryFolder ? (entryFolder + '/') : '';
         updateBatchUploadProgress(
           false,
-          '正在上传 ' + fileNum + ' / ' + totalFiles + ': ' + folderHint + resolvedName,
+          '正在上传 ' + fileNum + ' / ' + upState.files.length + ': ' + folderHint + resolvedName,
           false
         );
 
@@ -2207,7 +2226,7 @@ h1{
             if (hostKind === 'ios7' && isFinal) {
               waitingMediaCommit = true;
               lastProgressAt = (new Date()).getTime();
-              updateBatchUploadProgress(false, '已传输 ' + fileNum + ' / ' + totalFiles + ': ' + folderHint + resolvedName + '，正在入队...', false);
+              updateBatchUploadProgress(false, '已传输 ' + fileNum + ' / ' + upState.files.length + ': ' + folderHint + resolvedName + '，正在入队...', false);
             }
           };
         }
@@ -2327,7 +2346,8 @@ h1{
   }
 
   function startUploadEntries(entries) {
-    if (upState.running || !entries || !entries.length) { return; }
+    if (albumPushState.running || !entries || !entries.length) { return; }
+    if (upState.running && upState.cancelled) { return; }
     var arr = [];
     var totalBytes = 0;
     var i;
@@ -2355,6 +2375,16 @@ h1{
     arr.sort(function (a, b) {
       return compareNatural(a.sortKey, b.sortKey);
     });
+
+    if (upState.running && !upState.cancelled) {
+      for (i = 0; i < arr.length; i++) {
+        upState.files.push(arr[i]);
+      }
+      upState.totalBytes += totalBytes;
+      updateBatchUploadProgress(true, '已追加 ' + arr.length + ' 个文件至队列（共 ' + upState.files.length + ' 个）', false);
+      pumpUploadPool();
+      return;
+    }
 
     clearUploadStallTimer();
     clearImportPollTimer();
@@ -2384,7 +2414,8 @@ h1{
   }
 
   function startUploadFiles(fileList) {
-    if (upState.running || !fileList || !fileList.length) { return; }
+    if (albumPushState.running || !fileList || !fileList.length) { return; }
+    if (upState.running && upState.cancelled) { return; }
     var entries = [];
     var i;
     for (i = 0; i < fileList.length; i++) {
@@ -2433,8 +2464,7 @@ h1{
     var isBusy = upState.running || albumPushState.running;
     el('btn-up-cancel').className = isBusy ? 'btn btn-danger' : 'btn btn-danger btn-hidden';
     el('btn-up-close').className = isBusy ? 'btn btn-subtle btn-hidden' : 'btn btn-subtle';
-    el('btn-upload').disabled = isBusy;
-    el('btn-upload-folder').disabled = isBusy;
+    syncUploadButtonsState();
   }
 
   function clearAlbumPollTimer() {
@@ -3545,16 +3575,19 @@ h1{
   var fileInput = el('file-input');
   var folderInput = el('folder-input');
   el('btn-upload').onclick = function () {
-    if (upState.running || albumPushState.running) { return; }
+    if (albumPushState.running) { return; }
+    if (upState.running && upState.cancelled) { return; }
     try { fileInput.value = ''; } catch (e) {}
     fileInput.click();
   };
   el('btn-upload-folder').onclick = function () {
-    if (upState.running || albumPushState.running) { return; }
+    if (albumPushState.running) { return; }
     if (isIosDevice && meta.host !== 'ios7') {
+      if (upState.running) { return; }
       openAlbumPicker();
       return;
     }
+    if (upState.running && upState.cancelled) { return; }
     try { folderInput.value = ''; } catch (e) {}
     folderInput.click();
   };

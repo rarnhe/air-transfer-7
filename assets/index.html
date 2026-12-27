@@ -621,7 +621,7 @@ h1{
     </div>
 
     <div id="drop-zone" class="drop-zone">
-      当前上传目标目录：<strong id="upload-target-label">根目录 (/)</strong> · 点击「上传照片 / 视频」或「上传文件夹」，也可直接将文件 / 文件夹拖拽至此处上传
+      当前目录：<strong id="upload-target-label">根目录 (/)</strong> · 点击「上传照片 / 视频」或「上传文件夹」，也可直接将文件 / 文件夹拖拽至此处上传
     </div>
 
     <div id="up-panel" class="dl-panel is-upload" aria-live="polite">
@@ -1099,11 +1099,11 @@ h1{
   function updateUploadTargetLabel() {
     var lbl = el('upload-target-label');
     if (lbl) {
+      var prefix = activeFolder ? ('/' + activeFolder) : '根目录 (/)';
       if (meta.host === 'ios7') {
-        var prefix = activeFolder ? ('/' + activeFolder) : '根目录 (/)';
         lbl.textContent = prefix + '（单传照片/视频写入相机胶卷或视频 App，上传文件夹写入独立相簿）';
       } else {
-        lbl.textContent = activeFolder ? ('/' + activeFolder) : '根目录 (/)';
+        lbl.textContent = prefix + '（照片/视频/文件夹写入当前目录）';
       }
     }
   }
@@ -1170,7 +1170,7 @@ h1{
     dropEl.style.display = allowTransferWrite ? 'block' : 'none';
     if (allowTransferWrite) {
       dropEl.innerHTML = '';
-      dropEl.appendChild(document.createTextNode('当前上传目标目录：'));
+      dropEl.appendChild(document.createTextNode('当前目录：'));
       var strongLbl = document.createElement('strong');
       strongLbl.id = 'upload-target-label';
       strongLbl.textContent = activeFolder ? ('/' + activeFolder) : '根目录 (/)';
@@ -1317,10 +1317,15 @@ h1{
   }
 
   function updateKindTabCounts() {
-    var counts = { all: allFiles.length, image: 0, video: 0, file: 0 };
+    var counts = { all: 0, image: 0, video: 0, file: 0 };
+    var folderSize = 0;
     var i;
     for (i = 0; i < allFiles.length; i++) {
-      var k = allFiles[i].kind;
+      var f = allFiles[i];
+      if (activeFolder && f.folder !== activeFolder) { continue; }
+      counts.all++;
+      folderSize += (Number(f.size) || 0);
+      var k = f.kind;
       if (k === 'image') { counts.image++; }
       else if (k === 'video') { counts.video++; }
       else { counts.file++; }
@@ -1333,9 +1338,20 @@ h1{
       btn.textContent = labels[kind] + ' (' + counts[kind] + ')';
       btn.className = kind === activeKind ? 'tab is-active' : 'tab';
     }
+    if (el('stat-count')) {
+      el('stat-count').textContent = String(counts.all);
+    }
+    if (el('stat-size')) {
+      var displaySize = (!activeFolder && meta.totalSize > 0 && allFiles.length === meta.totalCount)
+        ? meta.totalSize
+        : folderSize;
+      el('stat-size').textContent = formatBytes(displaySize);
+    }
+    return counts.all;
   }
 
   function applyFilter() {
+    var folderTotal = updateKindTabCounts();
     shownFiles = [];
     previewFiles = [];
     var i;
@@ -1356,7 +1372,7 @@ h1{
     }
 
     var filterInfo = el('stat-filter');
-    if (shownFiles.length !== allFiles.length) {
+    if (shownFiles.length !== folderTotal) {
       filterInfo.textContent = ' · 当前显示 ' + shownFiles.length + ' 个 (' + formatBytes(sumSize(shownFiles)) + ')';
     } else {
       filterInfo.textContent = '';

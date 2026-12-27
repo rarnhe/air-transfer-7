@@ -1056,21 +1056,6 @@ h1{
     return '100APPLE/' + clean;
   }
 
-  function getSyncedAlbumNameForFolder(folderVal) {
-    var target = trimStr(folderVal);
-    if (!target || !syncedAlbums || !syncedAlbums.length) { return ''; }
-    var i;
-    for (i = 0; i < syncedAlbums.length; i++) {
-      var alb = syncedAlbums[i];
-      if (!alb || !alb.name) { continue; }
-      var vf = alb.folder ? String(alb.folder) : toSyncedVirtualFolder(alb.name);
-      if (target === vf || target === alb.name) {
-        return String(alb.name);
-      }
-    }
-    return '';
-  }
-
   function getTopLevelFolderName(relDir) {
     var clean = String(relDir || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
     if (!clean) { return ''; }
@@ -1115,14 +1100,8 @@ h1{
     var lbl = el('upload-target-label');
     if (lbl) {
       if (meta.host === 'ios7') {
-        var syncedName = getSyncedAlbumNameForFolder(activeFolder);
-        if (syncedName) {
-          lbl.textContent = '/' + activeFolder + '（独立相簿，散图将追加至此；传文件夹将新建一级独立相簿）';
-        } else if (activeFolder) {
-          lbl.textContent = '/' + activeFolder + '（传文件夹直接建独立相簿，散图进相机胶卷）';
-        } else {
-          lbl.textContent = '根目录 (/) · 传文件夹直接建独立相簿';
-        }
+        var prefix = activeFolder ? ('/' + activeFolder) : '根目录 (/)';
+        lbl.textContent = prefix + '（单传照片/视频写入相机胶卷或视频 App，上传文件夹写入独立相簿）';
       } else {
         lbl.textContent = activeFolder ? ('/' + activeFolder) : '根目录 (/)';
       }
@@ -2335,7 +2314,6 @@ h1{
     if (upState.running || !entries || !entries.length) { return; }
     var arr = [];
     var totalBytes = 0;
-    var activeSyncedAlbum = (meta.host === 'ios7') ? getSyncedAlbumNameForFolder(activeFolder) : '';
     var i;
     for (i = 0; i < entries.length; i++) {
       var item = entries[i];
@@ -2344,11 +2322,7 @@ h1{
       if (item.relFolder && isIgnoredUploadFileName(name)) { continue; }
       var relFolder = '';
       if (meta.host === 'ios7') {
-        if (item.relFolder) {
-          relFolder = getTopLevelFolderName(item.relFolder);
-        } else {
-          relFolder = activeSyncedAlbum;
-        }
+        relFolder = item.relFolder ? getTopLevelFolderName(item.relFolder) : '';
       } else {
         relFolder = joinRelFolder(activeFolder || '', item.relFolder || '');
       }
@@ -2380,7 +2354,7 @@ h1{
     upState.queuedCount = 0;
     upState.uploadedAlbums = [];
     upState.uploadedVideos = [];
-    upState.targetFolder = meta.host === 'ios7' ? activeSyncedAlbum : (activeFolder || '');
+    upState.targetFolder = meta.host === 'ios7' ? '' : (activeFolder || '');
     upState.xhr = null;
     upState.activeXhrs = [];
     upState.inFlight = 0;

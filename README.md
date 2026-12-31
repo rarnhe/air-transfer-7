@@ -5,19 +5,19 @@
 应用标识已改为 `com.local.airtransfer7`。安装前先关闭旧版 Transfer 并卸载旧包 `com.local.transfer`，避免两套插件同时加载、争用 8787。安装器不自动迁移旧缓存或删除旧目录。不要混用两版脚本、IPA 和 DEB。应用命名见 `app.manifest.json`。其中的麦克风条目仅保留为清单数据，传输功能沿用照片权限，不申请录音。
 
 1. 点击图标，确认监听成功后显示真实端口。再点关闭，角标应消失。测试端口占用、SpringBoard 重启、进程异常退出和 launchd 恢复。活动期间每两秒检查一次进程。
-2. 单个视频按原始字节交给系统，不重封装、不取帧、不增删内嵌标签。文件名作为列表标题，电影分类和扩展名用于路由，详情只提供片长。已有标题、图片或其他标签仍可能由系统显示。不会强制修改「视频」App 的标签栏。
+2. 单个视频按原始字节交给系统，不重封装、不取帧、不增删内嵌标签。文件名作为列表标题，视频分类和扩展名用于路由，详情只提供片长。已有标题、图片或其他标签仍可能由系统显示。不会强制修改「视频」App 的标签栏。
 3. 提交登记后最多等待 120 秒。两次读到同一新增媒体 ID、匹配的标题和时长、可用资源 URL 才确认成功，不要求封面。若超时，请先核对视频 App，避免重复导入。失败时不回退到商店或照片库。
 4. 关闭共享、重启设备和 iTunes 同步后分别复查标题、片长及“相关内容”是否消失。再次启动服务时在 `/var/mobile/Library/AirTransfer7/daemon.log` 查看 Movie audit。用 token 关联原始文件名、persistentID 和当前标题。最近 128 条已确认记录保存在同目录的 `verified-videos.plist`。该记录含个人媒体标题，分享日志前请脱敏。已有视频不会自动改名或补封面。
 
 ### ML3 真机验证
 
-安装新版 DEB 后，单独上传一个新视频即可。已有可播放的 iTunes 本地电影时，优先从其中一条读取数字分类属性。目录只能辅助判断来源，无法证明该电影由 iTunes 导入。没有参考项时继续尝试默认电影分类。不会复制参考片的标题、路径、购买信息或 ID。
+安装新版 DEB 后，单独上传一个新视频即可。先查询家庭视频，再查询电影，从符合条件的本地影片读取数字分类属性。目录只能辅助判断来源，无法证明该电影由 iTunes 导入。没有参考项时尝试 iOS 7 家庭视频分类（8192）。请同时检查家庭视频和电影栏目。旧记录不会自动重分类。不会复制参考片的标题、路径、购买信息或 ID。
 
 在 daemon.log 中按上传时间检查以下记录。日志含设备文件路径，分享前可脱敏。
 
 - ML3 reference 为参考分类，created 是登记时返回的 ID，readback 是用该 ID 重新打开的记录。exists 缺失表示无法确认，sameFile 为 0 也可能是路径接口不可用。
-- ML3 notify 记录刷新调用结果。它不保证系统保存了影片。ML3 delta 和 query 在第 1、10 次检查和超时时记录未限定类型的查询变化，最多列出 12 个新增项目及预期 ID。
-- 只有电影查询中连续两次命中同一新增项目且标题、时长和资源 URL 合格才确认。若 ID 改变，必须由文件系统确认同一文件。若返回了冲突路径，即使 ID 相同也不通过。
+- ML3 notify 记录刷新调用结果。系统缺少 notifyLibraryImportDidFinish 时尝试 notifyContentsDidChange。query 中 total 为普通查询总数，home 和 movies 为独立分类查询数，found 表示分类查询命中了预期 ID。它不保证系统保存了影片。ML3 delta 和 query 在第 1、10 次检查和超时时记录未限定类型的查询变化，最多列出 12 个新增项目及预期 ID。
+- 只有家庭视频与电影合并查询中连续两次命中同一新增项目且标题、时长和资源 URL 合格才确认。若 ID 改变，必须由文件系统确认同一文件。若返回了冲突路径，即使 ID 相同也不通过。
 - 最近一次新登记的 ID 和路径保存在运行目录 last-ml3-track.plist。重启服务后查看 ML3 restart，可检查跨进程可见性。旧版超时记录没有保存 ID，不会自动补录或删除旧文件。
 
 ### 视频导入与同步核验
@@ -164,7 +164,7 @@ AirTransfer7/
 |  - 媒体入库面: MediaImportSerialQueue 严格 FIFO 异步顺序入库 + 进度查询  |
 |      ├── 单张图片 / 文件夹内图片与视频 -> 照片库                          |
 |      └── 单独上传的视频 (MP4/MOV) -> MusicLibrary / ML3Track |
-|                                      以“影片/电影”归类进入“视频”App       |
+|                                      以家庭视频或电影归类进入“视频”App       |
 +------------------------------------+------------------------------------+
                                      | /var/mobile/Media/PhotoData/AirTransfer7IPC
                                      | + com.local.airtransfer7.{photos.*,videos.open}
@@ -403,5 +403,5 @@ node script\probe-media.ts compare synced control
 
 - methods 保存该进程实际加载的相关类、类方法和实例方法、Objective-C 类型编码。imports 和 storage 仅按选择器名称筛选线索，空结果不证明其他进程也没有接口。
 - paths 只列出 Purchases 与 iTunes_Control/Music 中大小和 SHA-256 均匹配的文件。若 iTunes 转码、文件在其他目录或读取失败，空结果不代表视频已删除。检查 errors 和 queryAvailable。
-- changes 对比整个电影查询的新增、移除和改名。candidates 用历史入库记录或同名筛选，不能据此唯一关联磁盘路径。结合 type、genre、duration、cloud、asset 和 pid 核对。
+- changes 对比家庭视频和电影合并查询的新增、移除和改名。candidates 用历史入库记录或同名筛选，不能据此唯一关联磁盘路径。结合 type、genre、duration、cloud、asset 和 pid 核对。
 - reverse 先核对回传字节，再比较原名和同步前文件名。relatedRemoved 依据人工观察，不能证明是某个字段造成的。若需验证替代导入接口，需另外评审调用条件并在测试设备实测。

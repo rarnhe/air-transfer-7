@@ -11,6 +11,10 @@ const before={schema:1,device:'tablet',original:'假期.mp4',time:'a',related:'y
   methods:['importMovie:','destinationURLForFile:','other'].map(selector=>({selector,class:'ML3Example',scope:'-',encoding:'v@:@'}))};
 const after={...before,time:'b',related:'no',files:[{path:'/var/mobile/Media/iTunes_Control/Music/F00/ABCD.mp4',sha256:'abc'}],
   movies:[{...movie,title:'1234567890123456789'},{...movie,pid:'2'}]};
+const home = {...movie, pid:'11259461532159958666', type:8192};
+const withHome = compare(before,{...after,movies:[movie,home]});
+assert.deepEqual(withHome.changes!.added.map(item=>item.pid),[home.pid]);
+assert.equal(withHome.changes!.removed.length,0);
 const r=compare(before,after,{name:'1234567890123456789.mp4',sha256:'abc'});
 assert.equal(r.before.imports.length,1);
 assert.equal(r.before.storage.length,1);

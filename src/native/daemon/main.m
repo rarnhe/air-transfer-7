@@ -1682,16 +1682,33 @@ static NSDictionary *SaveMediaToPhotosAppSync(NSString *filePath, NSString *albu
     };
 }
 
+// iTunes can sync personal clips under Home Videos (introduced in iOS 7).
+// Query each exact type independently, including items omitted by the generic query.
 static NSArray *MovieItems(void) {
-    MPMediaQuery *query = [[MPMediaQuery alloc] init];
-    [query addFilterPredicate:[MPMediaPropertyPredicate predicateWithValue:@(MPMediaTypeMovie)
-                                                              forProperty:MPMediaItemPropertyMediaType]];
-    return query.items;
+    NSMutableArray *items = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
+    BOOL available = NO;
+    for (NSNumber *kind in @[@(MPMediaTypeHomeVideo), @(MPMediaTypeMovie)]) {
+        MPMediaQuery *query = [MPMediaQuery new];
+        [query addFilterPredicate:[MPMediaPropertyPredicate predicateWithValue:kind
+                                      forProperty:MPMediaItemPropertyMediaType]];
+        NSArray *batch = query.items;
+        if (batch) available = YES;
+        for (MPMediaItem *item in batch) {
+            NSNumber *pid = [item valueForProperty:MPMediaItemPropertyPersistentID];
+            if (!pid || [seen containsObject:pid]) continue;
+            [seen addObject:pid];
+            [items addObject:item];
+        }
+    }
+    return available ? items : nil;
 }
 
 static NSSet *ExistingMediaIDs(void) {
-    NSArray *movies = [[MPMediaQuery new] items];
-    if (!movies) return nil;
+    NSArray *all = [[MPMediaQuery new] items];
+    NSArray *videos = MovieItems();
+    if (!all || !videos) return nil;
+    NSArray *movies = [all arrayByAddingObjectsFromArray:videos];
     NSMutableSet *ids = [NSMutableSet set];
     for (MPMediaItem *item in movies) {
         NSNumber *pid = [item valueForProperty:MPMediaItemPropertyPersistentID];
@@ -1771,6 +1788,7 @@ static void AuditMovies(void) {
 - (NSString *)absoluteFilePath;
 - (id)valueForProperty:(NSString *)property;
 - (void)notifyLibraryImportDidFinish;
+- (void)notifyContentsDidChange;
 + (id)newWithDictionary:(NSDictionary *)properties inLibrary:(id)library;
 - (void)populateLocationPropertiesWithPath:(NSString *)path;
 - (long long)persistentID;
@@ -1828,7 +1846,7 @@ static NSDictionary *ReadTrack(void *handle, id db, NSNumber *pid) {
         }
         if (MovieMethod(class_getInstanceMethod(cls, @selector(valueForProperty:)), '@', 1)) {
             for (NSString *field in @[@"MediaType",@"MediaKind",@"HasVideo",@"IsVideo",@"IsMusicVideo",
-                                     @"Hidden",@"IsLocal",@"IsInMyLibrary",@"IsUserDisabled",@"BaseLocationID"]) {
+                                     @"IsPendingSync",@"IsPlayable",@"DataKind",@"TotalSize",@"Hidden",@"IsLocal",@"IsInMyLibrary",@"IsUserDisabled",@"BaseLocationID"]) {
                 NSString *key = TrackKey(handle, field);
                 if (!key) continue;
                 @try {
@@ -1850,14 +1868,18 @@ static void LogTrack(NSString *phase, NSNumber *pid, NSDictionary *row, NSString
 
 // Only borrow classification, never a reference movie's identity, location or store flags.
 static void ApplyMovieClass(void *handle, id db, NSMutableDictionary *properties) {
-    for (MPMediaItem *candidate in MovieItems()) {
+    NSArray *candidates = MovieItems();
+    for (MPMediaItem *candidate in candidates) {
         NSNumber *pid = [candidate valueForProperty:MPMediaItemPropertyPersistentID];
-        if (!pid || ![candidate valueForProperty:MPMediaItemPropertyAssetURL]) continue;
+        if (!pid) continue;
         NSDictionary *row = ReadTrack(handle, db, pid);
         NSString *path = row[@"path"];
         if (![[path stringByResolvingSymlinksInPath] hasPrefix:[[@"/var/mobile/Media/iTunes_Control/Music" stringByResolvingSymlinksInPath] stringByAppendingString:@"/"]] ||
             ![NSFileManager.defaultManager fileExistsAtPath:path] || [row[@"IsMusicVideo"] boolValue] ||
             ![row[@"MediaType"] isKindOfClass:NSNumber.class] || ![row[@"MediaType"] unsignedLongLongValue]) continue;
+        if ([row[@"Hidden"] boolValue] || [row[@"IsUserDisabled"] boolValue] ||
+            [row[@"IsPendingSync"] boolValue] || ([row[@"MediaType"] unsignedLongLongValue] != MPMediaTypeHomeVideo &&
+            [row[@"MediaType"] unsignedLongLongValue] != MPMediaTypeMovie)) continue;
         LogTrack(@"reference", pid, row, path);
         for (NSString *field in @[@"MediaType",@"MediaKind",@"IsVideo",@"IsMusicVideo"]) {
             id value = row[field];
@@ -1866,7 +1888,8 @@ static void ApplyMovieClass(void *handle, id db, NSMutableDictionary *properties
         }
         return;
     }
-    AppendLog(@"ML3 reference unavailable, using default movie classification");
+    AppendLog([NSString stringWithFormat:@"ML3 reference unavailable candidates=%lu using Home Video type=%lu",
+               (unsigned long)candidates.count, (unsigned long)MPMediaTypeHomeVideo]);
 }
 
 static void LogNewMedia(NSSet *before, NSNumber *expectedPID, NSString *token) {
@@ -1881,7 +1904,16 @@ static void LogNewMedia(NSSet *before, NSNumber *expectedPID, NSString *token) {
             [item valueForProperty:MPMediaItemPropertyAssetURL] != nil,
             [item valueForProperty:MPMediaItemPropertyPlaybackDuration]]);
     }
-    AppendLog([NSString stringWithFormat:@"ML3 query token=%@ available=%d added=%lu",token,all != nil,(unsigned long)added]);
+    NSArray *videos = MovieItems();
+    NSUInteger home = 0;
+    BOOL found = NO;
+    for (MPMediaItem *video in videos) {
+        if ([[video valueForProperty:MPMediaItemPropertyMediaType] unsignedIntegerValue] == MPMediaTypeHomeVideo) home++;
+        if ([[video valueForProperty:MPMediaItemPropertyPersistentID] isEqual:expectedPID]) found = YES;
+    }
+    AppendLog([NSString stringWithFormat:@"ML3 query token=%@ available=%d total=%lu added=%lu videosAvailable=%d home=%lu movies=%lu found=%d",
+               token, all != nil, (unsigned long)all.count, (unsigned long)added, videos != nil,
+               (unsigned long)home, (unsigned long)(videos.count - home), found]);
 }
 
 static NSDictionary *VerifyMovie(NSSet *before, NSString *title, NSString *token, double seconds, NSDictionary *identity, NSNumber *expectedPID, void *handle, id db, NSString *path) {
@@ -1983,7 +2015,7 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
         double seconds = CMTimeGetSeconds(asset.duration);
         if (!asset.playable || !isfinite(seconds) || seconds <= 0 || ![asset tracksWithMediaType:AVMediaTypeVideo].count)
             return MovieFailure(@"影片不可播放或时长无效");
-        NSDictionary *values = @{@"Title": title, @"MediaType": @(MPMediaTypeMovie),
+        NSDictionary *values = @{@"Title": title, @"MediaType": @(MPMediaTypeHomeVideo),
                                  @"TotalTime": @(llround(seconds * 1000)), @"HasVideo": @YES};
         NSMutableDictionary *properties = [NSMutableDictionary dictionary];
         for (NSString *suffix in values) {
@@ -2000,6 +2032,15 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
         NSString *path = [dir stringByAppendingPathComponent:token];
         id db = [library sharedLibrary];
         if (!db) return MovieFailure(@"无法打开系统媒体库");
+        // Only set exported local metadata. Never derive a store identifier or guess MediaKind.
+        NSNumber *bytes = [[fm attributesOfItemAtPath:queuedPath error:nil] objectForKey:NSFileSize];
+        NSDictionary *local = @{@"IsPendingSync": @NO, @"Hidden": @NO, @"IsUserDisabled": @NO,
+                                @"IsInMyLibrary": @YES, @"TotalSize": bytes ?: @0};
+        for (NSString *field in local) {
+            NSString *key = TrackKey(handle, field);
+            if (key && (![field isEqual:@"TotalSize"] || bytes.unsignedLongLongValue))
+                properties[key] = local[field];
+        }
         ApplyMovieClass(handle, db, properties);
         NSError *error = nil;
         if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:&error] ||
@@ -2022,7 +2063,12 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
                 [(id<LocalMovieAPI>)db notifyLibraryImportDidFinish];
                 AppendLog(@"ML3 notifyLibraryImportDidFinish returned");
             } @catch (NSException *e) { AppendLog([@"ML3 notify failed " stringByAppendingString:e.name]); }
-        } else AppendLog(@"ML3 notifyLibraryImportDidFinish unavailable");
+        } else if (MovieMethod(class_getInstanceMethod(library, @selector(notifyContentsDidChange)), 'v', 0)) {
+            @try {
+                [(id<LocalMovieAPI>)db notifyContentsDidChange];
+                AppendLog(@"ML3 notifyContentsDidChange returned");
+            } @catch (NSException *e) { AppendLog([@"ML3 notify failed " stringByAppendingString:e.name]); }
+        } else AppendLog(@"ML3 no compatible library notification");
         return VerifyMovie(before, title, token, seconds, identity, pid, handle, db, path);
     } @catch (NSException *exception) {
         return MovieFailure([@"ML3 导入异常 " stringByAppendingString:exception.name]);

@@ -20,6 +20,15 @@ async function browserTabs(url: string) {
     }
     const first = await context.newPage();
     await visit(first);
+    for (const width of [1200, 390]) {
+      await first.setViewportSize({width, height:800});
+      const offset = await first.evaluate(() => {
+        const bar = document.querySelector('.share-bar')!.getBoundingClientRect();
+        const boxes = Array.from(document.querySelectorAll('.share-bar > *'), e => e.getBoundingClientRect());
+        return Math.abs(Math.min(...boxes.map(b=>b.left)) + Math.max(...boxes.map(b=>b.right)) - bar.left - bar.right);
+      });
+      assert(offset < 3, 'LAN address row off center at ' + width + ': ' + offset);
+    }
     await visit(first, true);
     const second = await context.newPage();
     await visit(second);

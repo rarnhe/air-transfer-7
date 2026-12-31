@@ -74,3 +74,4 @@ function exercise(result: string) {
 }
 for(const result of ['success','failed','wrong','fallback']) exercise(result);
 console.log('AirTransfer7 manifest + native source checks and browser queued / verified / failed / mismatched batch / Photos fallback passed');
+assert(tweak.includes('objc_getClass("SBIconView")') && tweak.includes('LayoutPort(view)') && tweak.includes('label.hidden = YES'));

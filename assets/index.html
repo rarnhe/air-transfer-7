@@ -96,6 +96,7 @@ h1{
 
 /* Share URL Copy Bar */
 .share-bar{
+  text-align:center;
   margin-top:14px;padding:8px 10px;
   background:#f2eee4;border:1px solid #dcd5c5;
   -webkit-border-radius:10px;border-radius:10px;
@@ -112,7 +113,7 @@ h1{
   word-break:break-all;vertical-align:middle;
 }
 .btn-copy{
-  float:right;padding:5px 12px;font-size:12px;font-weight:600;
+  display:inline-block;vertical-align:middle;margin-left:8px;padding:5px 12px;font-size:12px;font-weight:600;
   background:#fff;color:#1b4f41;border:1px solid #c7c0b0;
   -webkit-border-radius:7px;border-radius:7px;cursor:pointer;
 }
@@ -561,8 +562,9 @@ h1{
   .switch-emblem{width:50px;height:50px}
   h1{font-size:21px}
   .tile-wrap{width:50%}
-  .share-url{max-width:100%;display:block;margin:4px 0 8px}
-  .btn-copy{float:none;display:inline-block}
+  .share-label{margin-right:0}
+  .share-url{max-width:100%;display:block;margin:4px auto 8px}
+  .btn-copy{margin-left:0}
   .row-left{float:none;width:100%;padding-right:0}
   .row-actions{float:none;text-align:left;margin-top:8px}
   .row-btn{margin-left:0;margin-right:6px}

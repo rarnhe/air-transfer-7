@@ -191,6 +191,18 @@ async function main(): Promise<void> {
     };
     const tallDto = afterTall.files.find(f => f.name === '2026-上传测试/tall_ratio.jpg');
     assert(tallDto, 'Portrait image missing from /api/files');
+    // Drop the response during asynchronous thumbnail rendering, then request it again.
+    const originalError = console.error;
+    const failures: unknown[][] = [];
+    try {
+      console.error = (...args) => { failures.push(args); };
+      server.once('request', (_req, response) => response.destroy());
+      await assert.rejects(new Promise<void>((resolve,reject) => {
+        http.get(url + 'thumb/' + tallDto.id, {agent:false}, r => {r.resume(); resolve();}).on('error', reject);
+      }));
+      await data(url + 'thumb/' + tallDto.id);
+      assert.deepEqual(failures, []);
+    } finally { console.error = originalError; }
     const tallThumb = await data(`${url}thumb/${tallDto.id}`);
     const tallMeta = await sharp(tallThumb).metadata();
     assert(tallMeta.width && tallMeta.height, 'Expected valid thumbnail dimensions');

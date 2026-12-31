@@ -1,3 +1,4 @@
+#import <QuartzCore/QuartzCore.h>
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -342,6 +343,54 @@ static UIImage *LoadMaskedIconImage(BOOL isOn, UIImage *origImg) {
     return masked ?: customImg;
 }
 
+// iOS 7 may skip badgeNumberOrString entirely when the application has no badge.
+static NSHashTable *portViews;
+static char portLabelKey;
+static void (*originalLayout)(UIView *, SEL);
+static void LayoutPort(UIView *view) {
+    UILabel *label = objc_getAssociatedObject(view, &portLabelKey);
+    id icon = [(id)view respondsToSelector:@selector(icon)] ? [(id)view icon] : nil;
+    if (!IsTransferIcon(icon)) {
+        if (label) {
+            [label removeFromSuperview];
+            objc_setAssociatedObject(view, &portLabelKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+    [portViews addObject:view];
+    if (!gBadgePort) {
+        label.hidden = YES;
+        return;
+    }
+    if (!label) {
+        label = [[UILabel alloc] initWithFrame:CGRectZero];
+        label.userInteractionEnabled = NO;
+        label.textAlignment = NSTextAlignmentCenter;
+        label.font = [UIFont boldSystemFontOfSize:14];
+        label.textColor = [UIColor whiteColor];
+        label.backgroundColor = [UIColor colorWithRed:1 green:0.18 blue:0.21 alpha:1];
+        label.layer.cornerRadius = 11;
+        label.clipsToBounds = YES;
+        objc_setAssociatedObject(view, &portLabelKey, label, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [view addSubview:label];
+    }
+    label.hidden = NO;
+    label.text = [NSString stringWithFormat:@"%d", gBadgePort];
+    CGFloat width = ceil([label sizeThatFits:CGSizeMake(90,22)].width) + 12;
+    CGFloat inset = view.clipsToBounds ? 0 : 7;
+    label.frame = CGRectMake(CGRectGetMaxX(view.bounds) - width + inset, -inset, width, 22);
+    if (view.subviews.lastObject != label) [view bringSubviewToFront:label];
+}
+static void LayoutIcon(UIView *view, SEL cmd) {
+    originalLayout(view, cmd);
+    LayoutPort(view);
+}
+static void SetPort(int port) {
+    if (gBadgePort == port) return;
+    gBadgePort = port;
+    for (UIView *view in portViews.allObjects) LayoutPort(view);
+}
+
 static void ReloadIconObject(id icon) {
     if (!icon) return;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -387,13 +436,13 @@ static int LivePort(void) {
     pid_t pid = (pid_t)(value >> 16);
     if (pid <= 1 || (kill(pid, 0) != 0 && errno != EPERM)) return 0;
     NSString *raw = [NSString stringWithContentsOfFile:kDaemonPidPath encoding:NSUTF8StringEncoding error:nil];
-    return raw.intValue == pid ? (int)(value & 0xffff) : 0;
+    return (!raw || raw.intValue == pid) ? (int)(value & 0xffff) : 0;
 }
 
 static void RefreshPort(void) {
     int port = ReadToggleState() ? LivePort() : 0;
     if (port == gBadgePort) return;
-    gBadgePort = port;
+    SetPort(port);
     ReloadTransferIconFromModel();
 }
 
@@ -571,7 +620,7 @@ static void HandleAirTransferTweak(id icon) {
     uint64_t currentState = ReadToggleState() ? 1 : 0;
     uint64_t nextState = (currentState == 0) ? 1 : 0;
 
-    if (!nextState) gBadgePort = 0;
+    if (!nextState) SetPort(0);
     WriteDiskState(nextState);
     if (gToggleToken != NOTIFY_TOKEN_INVALID) {
         notify_set_state(gToggleToken, nextState);
@@ -623,7 +672,7 @@ static void hook_SBApplicationIcon_launchFromLocationContext(id self, SEL _cmd, 
 
 static id hook_SBApplicationIcon_badgeNumberOrString(id self, SEL _cmd) {
     if (IsTransferIcon(self)) {
-        return gBadgePort > 0 ? @(gBadgePort) : nil;
+        return originalLayout ? nil : (gBadgePort > 0 ? @(gBadgePort) : nil);
     }
     return orig_SBApplicationIcon_badgeNumberOrString
         ? orig_SBApplicationIcon_badgeNumberOrString(self, _cmd)
@@ -1279,6 +1328,12 @@ static void AirTransferTweakInit(void) {
         EnsureBulletinDataProviderRegistered();
     });
 
+    Class iconViewClass = objc_getClass("SBIconView");
+    if (iconViewClass && class_getInstanceMethod(iconViewClass, @selector(icon)) &&
+        class_getInstanceMethod(iconViewClass, @selector(layoutSubviews))) {
+        portViews = [NSHashTable weakObjectsHashTable];
+        MSHookMessageEx(iconViewClass, @selector(layoutSubviews), (IMP)LayoutIcon, (IMP *)&originalLayout);
+    }
     Class iconClass = objc_getClass("SBApplicationIcon");
     if (iconClass) {
         if (class_getInstanceMethod(iconClass, @selector(generateIconImage:))) {

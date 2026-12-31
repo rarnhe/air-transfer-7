@@ -191,6 +191,8 @@ npm run build:ios7
 
 ### 2. Windows 11 资源管理器右键共享使用说明
 
+推荐在仓库根目录执行 `node dist\install-folder-share.ts`，卸载时追加 `uninstall`。脚本按当前位置重新生成注册表路径并调用 reg.exe。Node 无法直接执行 .reg 文件。也可以手动安装。
+
 1. 先运行 `npm run build`，确认 `dist\` 目录下已生成 `transfer_cscript.js` 与 `install-folder-share.reg`（注意：`.reg` 内记录的是当前项目 `dist\transfer_cscript.js` 的绝对路径，移动项目目录后请重新执行 `npm run build` 并重新导入）。
 2. 双击 **`dist\install-folder-share.reg`** 并确认导入注册表（写入当前用户 `HKEY_CURRENT_USER\Software\Classes`，无需管理员权限；如需卸载双击 `dist\uninstall-folder-share.reg` 即可）。
 3. **在文件资源管理器中触发共享**：

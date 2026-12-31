@@ -609,6 +609,17 @@ h1{
       </div>
     </div>
 
+    <div id="badge-tools" style="display:none;text-align:center;margin:10px 0;font-size:14px">
+      <label for="badge-choice">桌面角标</label>
+      <select id="badge-choice" style="font-size:16px;padding:5px">
+        <option value="auto">自动 · 实际端口</option>
+        <option value="8787">仅原生 · 8787</option>
+        <option value="ON">仅原生 · ON</option>
+        <option value="arrows">仅原生 · ⇅</option>
+        <option value="label">UILabel · 实际端口</option>
+      </select>
+      <span role="status" id="badge-result"></span>
+    </div>
     <div class="share-bar">
       <div class="share-address"><span class="share-label">局域网地址</span>
       <span id="share-url-text" class="share-url">@@SHARE_URL@@</span></div>
@@ -1113,7 +1124,41 @@ h1{
     }
   }
 
+  function setupBadgeChoice() {
+    if (meta.host !== 'ios7' || location.hostname !== '127.0.0.1') return;
+    var choice = el('badge-choice');
+    if (!choice || choice.onchange) return;
+    var result = el('badge-result');
+    var saved = 'auto';
+    function request(mode) {
+      var xhr = new XMLHttpRequest();
+      choice.disabled = true;
+      result.textContent = '读取中…';
+      xhr.open(mode ? 'POST' : 'GET', '/api/badge-mode', true);
+      if (mode) xhr.setRequestHeader('X-AirTransfer-Badge', mode);
+      xhr.timeout = 5000;
+      function finish() {
+        var data;
+        try { data = JSON.parse(xhr.responseText); } catch (ignore) {}
+        if (xhr.status === 200 && data && data.ok) {
+          saved = data.mode;
+          result.textContent = mode ? '已发送，请回桌面查看' : '';
+        } else {
+          result.textContent = '请求失败，请刷新';
+        }
+        choice.value = saved;
+        choice.disabled = false;
+      }
+      xhr.onload = xhr.onerror = xhr.ontimeout = finish;
+      xhr.send(null);
+    }
+    choice.onchange = function () { request(choice.value); };
+    el('badge-tools').style.display = 'block';
+    request(null);
+  }
+
   function updateHeader() {
+    setupBadgeChoice();
     var hostLabel = '可信局域网直连 · 免密读写';
     if (meta.host === 'ios7') {
       hostLabel = 'iOS 7 照片与文件读写共享';

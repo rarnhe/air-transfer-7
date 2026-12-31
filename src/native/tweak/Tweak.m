@@ -1,3 +1,4 @@
+#include "../BadgeMode.h"
 #import <QuartzCore/QuartzCore.h>
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
@@ -349,6 +350,15 @@ static UIImage *LoadMaskedIconImage(BOOL isOn, UIImage *origImg) {
 }
 
 // iOS 7 may skip badgeNumberOrString entirely when the application has no badge.
+static ATBadgeMode badgeMode = ATBadgeAuto;
+static int badgeWatch = NOTIFY_TOKEN_INVALID;
+static unsigned badgeGeneration, nativeHits;
+static BOOL graceExpired;
+static BOOL UseLabel(unsigned bit) {
+    return ATUseLabel(badgeMode, gBadgePort, orig_SBApplicationIcon_badgeNumberOrString != NULL,
+                      graceExpired, nativeHits & bit);
+}
+
 static NSHashTable *portViews;
 static char portLabelKey;
 static void (*originalLayout)(UIView *, SEL);
@@ -363,7 +373,7 @@ static void LayoutPort(UIView *view) {
         return;
     }
     [portViews addObject:view];
-    if (!gBadgePort) {
+    if (!UseLabel(IsTransferIcon(icon) ? 1 : 2)) {
         label.hidden = YES;
         return;
     }
@@ -390,9 +400,7 @@ static void LayoutIcon(UIView *view, SEL cmd) {
     originalLayout(view, cmd);
     LayoutPort(view);
 }
-static void SetPort(int port) {
-    if (gBadgePort == port) return;
-    gBadgePort = port;
+static void UpdatePortLabels(void) {
     for (UIView *view in portViews.allObjects) LayoutPort(view);
 }
 
@@ -448,9 +456,25 @@ static int LivePort(void) {
 
 static void RefreshPort(void) {
     int port = LivePort();
-    if (port == gBadgePort) return;
-    SetPort(port);
+    uint64_t mode = ATBadgeAuto;
+    if (badgeWatch == NOTIFY_TOKEN_INVALID || notify_get_state(badgeWatch, &mode) != NOTIFY_STATUS_OK ||
+        mode >= ATBadgeCount) mode = ATBadgeAuto;
+    if (port == gBadgePort && mode == badgeMode) return;
+    gBadgePort = port;
+    badgeMode = (ATBadgeMode)mode;
+    nativeHits = 0;
+    graceExpired = NO;
+    unsigned generation = ++badgeGeneration;
+    UpdatePortLabels();
     ReloadPortIconsFromModel();
+    if (!port) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (generation != badgeGeneration || !gBadgePort) return;
+        graceExpired = YES;
+        UpdatePortLabels();
+        TweakAppendLog([NSString stringWithFormat:@"Badge mode=%llu getterMask=%u labelMask=%u",
+            (unsigned long long)mode, nativeHits, (UseLabel(1) ? 1u : 0u) | (UseLabel(2) ? 2u : 0u)]);
+    });
 }
 
 static void MonitorDaemon(void) {
@@ -676,8 +700,15 @@ static void hook_SBApplicationIcon_launchFromLocationContext(id self, SEL _cmd, 
 }
 
 static id hook_SBApplicationIcon_badgeNumberOrString(id self, SEL _cmd) {
-    if (IsTransferIcon(self)) {
-        return originalLayout ? nil : (gBadgePort > 0 ? @(gBadgePort) : nil);
+    unsigned bit = IsTransferIcon(self) ? 1 : (IconMatches(self, kPhotosSectionID) ? 2 : 0);
+    if (bit && gBadgePort > 0) {
+        if (UseLabel(bit)) return nil;
+        if (!(nativeHits & bit)) {
+            nativeHits |= bit;
+            TweakAppendLog([NSString stringWithFormat:@"Badge NSString getter bit=%u mode=%d", bit, badgeMode]);
+        }
+        const char *sample = ATBadgeSample(badgeMode);
+        return sample ? [NSString stringWithUTF8String:sample] : [NSString stringWithFormat:@"%d", gBadgePort];
     }
     return orig_SBApplicationIcon_badgeNumberOrString
         ? orig_SBApplicationIcon_badgeNumberOrString(self, _cmd)
@@ -1260,6 +1291,9 @@ static void AirTransferTweakInit(void) {
     notify_register_check(kNotifyToggle, &gToggleToken);
     notify_register_check(kNotifyStateSync, &gStateSyncToken);
 
+    notify_register_dispatch(AT_BADGE_CHANNEL, &badgeWatch, dispatch_get_main_queue(), ^(int token) {
+        MonitorDaemon();
+    });
     dispatch_async(dispatch_get_main_queue(), ^{ MonitorDaemon(); });
     notify_register_dispatch(kNotifyStateSync, &gStateWatchToken, dispatch_get_main_queue(), ^(int token) {
         uint64_t syncVal = 0;
@@ -1365,7 +1399,10 @@ static void AirTransferTweakInit(void) {
                 (IMP *)&orig_SBApplicationIcon_launchFromLocationContext
             );
         }
-        if (class_getInstanceMethod(iconClass, @selector(badgeNumberOrString))) {
+        Method getter = class_getInstanceMethod(iconClass, @selector(badgeNumberOrString));
+        char encoding[32] = {0};
+        if (getter) method_getReturnType(getter, encoding, sizeof(encoding));
+        if (getter && method_getNumberOfArguments(getter) == 2 && encoding[0] == '@') {
             MSHookMessageEx(
                 iconClass,
                 @selector(badgeNumberOrString),

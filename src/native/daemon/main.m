@@ -1720,6 +1720,40 @@ static id SharedMediaDownloadQueue(Class queueClass, SEL kindsSel, SEL initKinds
 }
 
 // Called on the import FIFO, never on the HTTP/JSC queue that serves these URLs.
+// Keep a title and cover even when sync replaces the physical filename.
+static BOOL TagQueuedMovie(AVURLAsset *asset, NSString *path, NSString *title, NSString *artPath) {
+    AVAssetExportSession *session = [[AVAssetExportSession alloc] initWithAsset:asset
+        presetName:AVAssetExportPresetPassthrough];
+    NSString *ext = path.pathExtension;
+    NSString *type = [ext isEqualToString:@"mov"] ? AVFileTypeQuickTimeMovie :
+                     [ext isEqualToString:@"m4v"] ? AVFileTypeAppleM4V :
+                     [ext isEqualToString:@"3gp"] ? AVFileType3GPP : AVFileTypeMPEG4;
+    if (![session.supportedFileTypes containsObject:type]) return NO;
+    NSString *temp = [[path stringByAppendingString:@".tagged"] stringByAppendingPathExtension:ext];
+    session.outputURL = [NSURL fileURLWithPath:temp];
+    session.outputFileType = type;
+    AVMutableMetadataItem *name = [AVMutableMetadataItem metadataItem];
+    name.keySpace = AVMetadataKeySpaceiTunes;
+    name.key = AVMetadataiTunesMetadataKeySongName;
+    name.value = title;
+    name.dataType = @"com.apple.metadata.datatype.UTF-8";
+    AVMutableMetadataItem *cover = [AVMutableMetadataItem metadataItem];
+    cover.keySpace = AVMetadataKeySpaceiTunes;
+    cover.key = AVMetadataiTunesMetadataKeyCoverArt;
+    cover.value = [NSData dataWithContentsOfFile:artPath];
+    cover.dataType = @"com.apple.metadata.datatype.JPEG";
+    if (!cover.value) return NO;
+    session.metadata = @[name, cover];
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    [session exportAsynchronouslyWithCompletionHandler:^{ dispatch_semaphore_signal(done); }];
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    if (session.status == AVAssetExportSessionStatusCompleted &&
+        rename(temp.fileSystemRepresentation, path.fileSystemRepresentation) == 0) return YES;
+    AppendLog([NSString stringWithFormat:@"Movie tagging failed: %@", session.error]);
+    unlink(temp.fileSystemRepresentation);
+    return NO;
+}
+
 static BOOL WriteVideoPoster(AVURLAsset *asset, NSString *path) {
     AVAssetImageGenerator *gen = [[AVAssetImageGenerator alloc] initWithAsset:asset];
     gen.appliesPreferredTrackTransform = YES;
@@ -1727,7 +1761,9 @@ static BOOL WriteVideoPoster(AVURLAsset *asset, NSString *path) {
     gen.requestedTimeToleranceBefore = kCMTimeZero;
     gen.requestedTimeToleranceAfter = kCMTimeZero;
     CMTime actual = kCMTimeInvalid;
-    CGImageRef image = [gen copyCGImageAtTime:kCMTimeZero actualTime:&actual error:nil];
+    double seconds = CMTimeGetSeconds(asset.duration);
+    CMTime sample = isfinite(seconds) && seconds > 0 ? CMTimeMakeWithSeconds(MIN(1.0, seconds / 2), 600) : kCMTimeZero;
+    CGImageRef image = [gen copyCGImageAtTime:sample actualTime:&actual error:nil];
     if (!image) {
         gen.requestedTimeToleranceAfter = kCMTimePositiveInfinity;
         image = [gen copyCGImageAtTime:kCMTimeZero actualTime:&actual error:nil];
@@ -1909,10 +1945,6 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
 
         NSString *displayTitle = [[fileName ?: @"Video" lastPathComponent] stringByDeletingPathExtension];
         if (!displayTitle || displayTitle.length == 0) displayTitle = @"Video";
-        NSDate *now = [NSDate date];
-        NSDateComponents *comps = [[NSCalendar currentCalendar] components:NSCalendarUnitYear fromDate:now];
-        int currentYear = comps ? (int)comps.year : 2026;
-        int itemId = (int)((arc4random() % 100000000) + 1);
         NSString *localUrl = [NSString stringWithFormat:@"http://127.0.0.1:%d/__video_import/%@", boundPort, token];
 
         NSString *artPath = [queuedPath stringByAppendingString:@".jpg"];
@@ -1920,13 +1952,14 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
             AppendLog([NSString stringWithFormat:@"Poster generation failed token=%@", token]);
             return @{@"ok": @NO, @"error": @"无法生成视频第一帧封面，未加入下载队列"};
         }
+        if (!TagQueuedMovie(avAsset, queuedPath, displayTitle, artPath)) {
+            AppendLog([NSString stringWithFormat:@"Using original movie without embedded tags token=%@", token]);
+        }
         NSString *artURL = [localUrl stringByAppendingString:@".jpg"];
         NSSet *before = ExistingMovieIDs();
-        AppendLog([NSString stringWithFormat:@"Before movie import token=%@ title=%@ itemId=%d existingMovies=%lu",
-                   token, displayTitle, itemId, (unsigned long)before.count]);
+        AppendLog([NSString stringWithFormat:@"Before movie import token=%@ title=%@ existingMovies=%lu",
+                   token, displayTitle, (unsigned long)before.count]);
         NSDictionary *payload = @{
-            @"purchaseDate": now,
-            @"is-purchased-redownload": @YES,
             @"URL": localUrl,
             @"kind": movieKind,
             @"artworkURL": artURL,
@@ -1937,20 +1970,13 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
                 @"image-type": @"download-queue-item"
             },
             @"metadata": @{
-                @"copyright": @"",
-                @"description": @"",
-                @"longDescription": @"",
                 @"drmVersionNumber": @0,
                 @"duration": @(durationMs),
-                @"explicit": @0,
                 @"fileExtension": ext,
                 @"genre": @"",
-                @"itemId": @(itemId),
                 @"itemName": displayTitle,
                 @"kind": movieKind,
-                @"releaseDate": now,
-                @"sort-name": displayTitle,
-                @"year": @(currentYear)
+                @"sort-name": displayTitle
             }
         };
 

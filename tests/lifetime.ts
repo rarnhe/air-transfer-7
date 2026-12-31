@@ -25,7 +25,11 @@ async function browserTabs(url: string) {
       const offset = await first.evaluate(() => {
         const bar = document.querySelector('.share-bar')!.getBoundingClientRect();
         const boxes = Array.from(document.querySelectorAll('.share-bar > *'), e => e.getBoundingClientRect());
-        return Math.abs(Math.min(...boxes.map(b=>b.left)) + Math.max(...boxes.map(b=>b.right)) - bar.left - bar.right);
+        return Math.max(
+          Math.abs(boxes[0].left - bar.left - 11),
+          Math.abs(bar.right - boxes[1].right - 11),
+          ...boxes.map(b => Math.abs(b.top + b.bottom - bar.top - bar.bottom))
+        );
       });
       assert(offset < 3, 'LAN address row off center at ' + width + ': ' + offset);
     }

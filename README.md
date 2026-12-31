@@ -5,9 +5,9 @@
 应用标识已改为 `com.local.airtransfer7`。安装前先关闭旧版 Transfer 并卸载旧包 `com.local.transfer`，避免两套插件同时加载、争用 8787。安装器不自动迁移旧缓存或删除旧目录。不要混用两版脚本、IPA 和 DEB。应用命名见 `app.manifest.json`。其中的麦克风条目仅保留为清单数据，传输功能沿用照片权限，不申请录音。
 
 1. 点击图标，确认监听成功后显示真实端口。再点关闭，角标应消失。测试端口占用、SpringBoard 重启、进程异常退出和 launchd 恢复。活动期间每两秒检查一次进程。
-2. 分别上传横屏、带旋转信息的竖屏、同名视频。检查首帧封面、方向和比例。封面最长边 640 像素，清空 genre，保留电影下载分类。原生视频 App 仍可自行决定海报占位。
+2. 分别上传横屏、带旋转信息的竖屏、同名视频。检查封面、方向和比例。优先取第 1 秒或短片中点，失败时回退到起始帧。封面最长边 640 像素，清空 genre，保留电影下载分类。导入前尝试无转码封装，仅写入文件名标题和 JPEG 封面。封装失败时沿用原文件，日志会出现 Using original movie without embedded tags。
 3. 下载入队后最多等待 120 秒。两次读到同一新增媒体 ID、匹配的标题和时长、可用资源 URL 和可读取的封面才确认成功。若超时，请先核对视频 App，避免重复导入。系统回退照片库时按照片处理。
-4. 关闭共享、重启设备和 iTunes 同步后分别复查视频。再次启动服务时在 `/var/mobile/Library/AirTransfer7/daemon.log` 查看 Movie audit。用 token 关联原始文件名、itemId、persistentID 和当前标题。最近 128 条已确认记录保存在同目录的 `verified-videos.plist`。该记录含个人媒体标题，分享日志前请脱敏。已有视频不会自动改名或补封面。
+4. 关闭共享、重启设备和 iTunes 同步后分别复查标题、封面及“相关内容”是否消失。再次启动服务时在 `/var/mobile/Library/AirTransfer7/daemon.log` 查看 Movie audit。用 token 关联原始文件名、persistentID 和当前标题。最近 128 条已确认记录保存在同目录的 `verified-videos.plist`。该记录含个人媒体标题，分享日志前请脱敏。已有视频不会自动改名或补封面。
 
 ## Windows 11 与 iOS 7 局域网双向传输
 

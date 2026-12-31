@@ -28,9 +28,15 @@ assert(daemon.includes('PostStateSync(((uint64_t)getpid() << 16) | (uint16_t)sel
 assert(tweak.includes('kill(pid, 0)') && tweak.includes('gBadgePort > 0 ? @(gBadgePort) : nil'));
 for (const marker of ['gen.appliesPreferredTrackTransform = YES', 'copyCGImageAtTime:kCMTimeZero',
   '@"genre": @""', '@"kind": movieKind', '@"artworkURL": artURL', '@"url": artURL',
+  'AVMetadataiTunesMetadataKeySongName', 'AVMetadataiTunesMetadataKeyCoverArt',
+  'TagQueuedMovie(avAsset, queuedPath, displayTitle, artPath)', 'AVAssetExportPresetPassthrough',
   'return VerifyMovie(', 'MPMediaItemPropertyArtwork','[before containsObject:pid]', 'AuditMovies();']) {
   assert(daemon.includes(marker), marker);
 }
+
+const payload = daemon.slice(daemon.indexOf('NSDictionary *payload =', daemon.indexOf('static NSDictionary *SaveVideoToVideosApp')), daemon.indexOf('IMP initDictImp'));
+assert(payload.includes('@"itemName": displayTitle'));
+assert(!/@"(itemId|is-purchased-redownload|purchaseDate|description|longDescription)"/.test(payload));
 
 // Run the shipped browser upload completion and polling functions against a simulated daemon.
 const html = read('assets/index.html');

@@ -292,22 +292,17 @@ static BOOL ReadToggleState(void) {
     return ReadDiskState();
 }
 
-static BOOL IconMatches(id icon, NSString *identifier) {
+static BOOL IsTransferIcon(id icon) {
     if (!icon) return NO;
     if ([icon respondsToSelector:@selector(applicationBundleID)]) {
         NSString *bid = [icon applicationBundleID];
-        if (bid && [bid isEqualToString:identifier]) return YES;
+        if (bid && [bid isEqualToString:kTransferBundleID]) return YES;
     }
     if ([icon respondsToSelector:@selector(leafIdentifier)]) {
         NSString *leaf = [icon leafIdentifier];
-        if (leaf && [leaf isEqualToString:identifier]) return YES;
+        if (leaf && [leaf isEqualToString:kTransferBundleID]) return YES;
     }
     return NO;
-}
-
-// Photos only mirrors the port. Only AirTransfer7 consumes launch events.
-static BOOL IsTransferIcon(id icon) {
-    return IconMatches(icon, kTransferBundleID);
 }
 
 static BOOL IsTransferApplication(id app) {
@@ -362,7 +357,7 @@ static void ReloadIconObject(id icon) {
     });
 }
 
-static void ReloadPortIconsFromModel(void) {
+static void ReloadTransferIconFromModel(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         Class icClass = objc_getClass("SBIconController");
         if (!icClass || ![icClass respondsToSelector:@selector(sharedInstance)]) return;
@@ -371,17 +366,15 @@ static void ReloadPortIconsFromModel(void) {
         id model = [controller model];
         if (!model) return;
 
-        for (NSString *identifier in @[kTransferBundleID, kPhotosSectionID]) {
-            id icon = nil;
-            if ([model respondsToSelector:@selector(expectedIconForDisplayIdentifier:)]) {
-                icon = [model expectedIconForDisplayIdentifier:identifier];
-            }
-            if (!icon && [model respondsToSelector:@selector(applicationIconForDisplayIdentifier:)]) {
-                icon = [model applicationIconForDisplayIdentifier:identifier];
-            }
-            if (icon) {
-                ReloadIconObject(icon);
-            }
+        id icon = nil;
+        if ([model respondsToSelector:@selector(expectedIconForDisplayIdentifier:)]) {
+            icon = [model expectedIconForDisplayIdentifier:kTransferBundleID];
+        }
+        if (!icon && [model respondsToSelector:@selector(applicationIconForDisplayIdentifier:)]) {
+            icon = [model applicationIconForDisplayIdentifier:kTransferBundleID];
+        }
+        if (icon) {
+            ReloadIconObject(icon);
         }
     });
 }
@@ -401,7 +394,7 @@ static void RefreshPort(void) {
     int port = LivePort();
     if (port == gBadgePort) return;
     gBadgePort = port;
-    ReloadPortIconsFromModel();
+    ReloadTransferIconFromModel();
 }
 
 static void MonitorDaemon(void) {
@@ -588,7 +581,7 @@ static void HandleAirTransferTweak(id icon) {
     if (icon) {
         ReloadIconObject(icon);
     } else {
-        ReloadPortIconsFromModel();
+        ReloadTransferIconFromModel();
     }
 
     if (nextState == 1) {
@@ -628,7 +621,7 @@ static void hook_SBApplicationIcon_launchFromLocationContext(id self, SEL _cmd, 
 
 static id hook_SBApplicationIcon_badgeNumberOrString(id self, SEL _cmd) {
     // Keep the working NSString path and leave the system's stored badge intact.
-    if (gBadgePort > 0 && (IsTransferIcon(self) || IconMatches(self, kPhotosSectionID))) {
+    if (gBadgePort > 0 && IsTransferIcon(self)) {
         return [NSString stringWithFormat:@"%d", gBadgePort];
     }
     return orig_SBApplicationIcon_badgeNumberOrString
@@ -1220,12 +1213,12 @@ static void AirTransferTweakInit(void) {
             notify_set_state(gToggleToken, syncVal != 0 ? 1 : 0);
         }
         MonitorDaemon();
-        ReloadPortIconsFromModel();
+        ReloadTransferIconFromModel();
     });
 
     notify_register_dispatch(kNotifyToggle, &gToggleWatchToken, dispatch_get_main_queue(), ^(int token) {
         (void)token;
-        ReloadPortIconsFromModel();
+        ReloadTransferIconFromModel();
     });
 
     notify_register_dispatch(kNotifyUploadComplete, &gUploadNotifyWatchToken, dispatch_get_main_queue(), ^(int token) {

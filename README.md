@@ -4,12 +4,12 @@
 
 应用标识已改为 `com.local.airtransfer7`。安装前先关闭旧版 Transfer 并卸载旧包 `com.local.transfer`，避免两套插件同时加载、争用 8787。安装器不自动迁移旧缓存或删除旧目录。不要混用两版脚本、IPA 和 DEB。应用命名见 `app.manifest.json`。其中的麦克风条目仅保留为清单数据，传输功能沿用照片权限，不申请录音。
 
-1. 仅在可信局域网使用。点击桌面 AirTransfer7 开启，再点一次关闭。开关静音。监听成功后 AirTransfer7 和照片图标同时显示实际端口，Safari 打开本机控制页。停止后确认端口释放、两个端口角标消失。检查照片的启动、共享和创建新流均保持系统行为。
+1. 仅在可信局域网使用。点击桌面 AirTransfer7 开启，再点一次关闭。开关静音。监听成功后，仅 AirTransfer7 图标显示实际端口，Safari 打开本机控制页。停止后确认端口释放、AirTransfer7 端口角标消失。检查照片的启动、共享和创建新流均保持系统行为。
 2. 单个视频按原始字节交给系统，不重封装、不取帧、不增删内嵌标签。文件名作为列表标题，视频分类和扩展名用于路由，详情只提供片长。已有标题、图片或其他标签仍可能由系统显示。不会强制修改「视频」App 的标签栏。
 3. 提交登记后最多等待 120 秒。两次读到同一新增媒体 ID、匹配的标题和时长、可用资源 URL 才确认成功，不要求封面。若超时，请先核对视频 App，避免重复导入。失败时不回退到商店或照片库。
 4. 关闭共享、重启设备和 iTunes 同步后分别复查标题、片长及“相关内容”是否消失。再次启动服务时在 `/var/mobile/Library/AirTransfer7/daemon.log` 查看 Movie audit。用 token 关联原始文件名、persistentID 和当前标题。最近 128 条已确认记录保存在同目录的 `verified-videos.plist`。该记录含个人媒体标题，分享日志前请脱敏。已有视频不会自动改名或补封面。
 
-角标由 SpringBoard 原生绘制。服务运行时以十进制字符串显示实际监听端口（默认 8787）。停止服务后两个图标恢复系统原有角标。
+角标由 SpringBoard 原生绘制。服务运行时以十进制字符串显示实际监听端口（默认 8787）。停止服务后，AirTransfer7 恢复系统原有角标。
 
 ### ML3 真机验证
 
@@ -123,7 +123,7 @@ AirTransfer7/
 │   ├── host/                   # 宿主入口层（严格仅 4 个文件：node.ts、ios7.ts、wsh.ts、wsh_legacy.js）
 │   └── native/                 # iOS 7 Objective-C 原生五件套工程
 │       ├── main.m              #   1. AirTransfer7 桌面开关的备用启动逻辑
-│       ├── tweak/Tweak.m       #   2. SpringBoard 拦截 AirTransfer7 点击，更新两个端口角标
+│       ├── tweak/Tweak.m       #   2. SpringBoard 拦截 AirTransfer7 点击，更新 AirTransfer7 端口角标
 │       ├── daemon/main.m       #   3. airtransfer7d：无 UIKit 后台守护进程（Keep-Alive 流式 HTTP、ImageIO 缩略图缓存、串行 JSC、FIFO 入库）
 │       ├── photos/AirTransferPhotos.m # 4. AirTransferPhotos.dylib：assetsd 独立同步相簿事务、照片 App 相簿深链与视频 App 定向播放
 │       └── bulletin/AirTransferBulletinDataProvider.m # 5. AirTransferBulletin.bundle：原生「照片/视频」双 Section 持久通知与 defaultAction 跳转
@@ -147,7 +147,7 @@ AirTransfer7/
 |                         SpringBoard (桌面与通知面)                       |
 |  - AirTransfer7.app + AirTransferTweak.dylib                                  |
 |      点击 AirTransfer7 → SpringBoard 切换 daemon                            |
-|      成功监听 → 两个图标显示端口，Safari 打开本地控制页                    |
+|      成功监听 → AirTransfer7 显示端口，Safari 打开本地控制页                    |
 |  - AirTransferBulletin.bundle (双原生 BBDataProvider):                     |
 |      以系统「照片」(com.apple.mobileslideshow) 与「视频」(com.apple.videos)|
 |      身份发出原生图标持久通知，绑定 defaultAction 直达对应相簿或指定影片   |
@@ -251,8 +251,8 @@ dpkg -i /var/mobile/com.local.airtransfer7_1.0.0_iphoneos-arm.deb
 
 #### 日常使用与热更新
 
-- **开启共享** 点击桌面上的 AirTransfer7 图标。照片应用仅显示端口，原生「创建新流」不再被接管。
-- **关闭共享** 再点一次 AirTransfer7。监听和连接关闭后，两个端口角标消失。开关不播放声音，上传通知保留。
+- **开启共享** 点击桌面上的 AirTransfer7 图标。照片图标和「创建新流」保持系统原有行为。
+- **关闭共享** 再点一次 AirTransfer7。监听和连接关闭后，AirTransfer7 端口角标消失。开关不播放声音，上传通知保留。
 - **脚本热更新**：后续修改前端 `assets/index.html` 或 TypeScript 业务逻辑后，只需运行 `npm run build`，将生成的 `dist/bundle.js` 覆盖到 iPad 的 `/var/mobile/Library/AirTransfer7/bundle.js`，通过 AirTransfer7 图标关开一次服务即刻生效，无需重装 IPA/DEB。
 
 ---
@@ -300,7 +300,7 @@ dpkg -i /var/mobile/com.local.airtransfer7_1.0.0_iphoneos-arm.deb
 ### 3. 守护进程与越狱原生体系设计：遵循系统边界的精密协同
 
 - **极致的控制面与执行面分离**：
-  - SpringBoard 只拦截 AirTransfer7 图标，使用 daemon 报告的 PID 和端口更新 AirTransfer7 和照片图标。
+  - SpringBoard 只拦截 AirTransfer7 图标，使用 daemon 报告的 PID 和端口更新 AirTransfer7 图标。
   - 后台守护进程 `airtransfer7d` **严禁链接 `UIKit`**（连缩略图生成都采用纯 `ImageIO` + `CoreGraphics`），并以 `mobile` 普通用户而非 `root` 运行（彻底避免生成 `root` 属主文件锁死用户目录或相册数据库）；启动自动清理 `inbox/` 崩溃残留、`daemon.log` / `photos.log` 统一 2MB 滚动轮转，所有 Socket 事件、GCD 定时器、Darwin 通知回调与 `JSContext` 执行全部收敛到同一个串行队列 `com.local.airtransfer7.queue`，从根源上杜绝了 `JavaScriptCore` 非线程安全导致的随机崩溃。
 - **顺应 iOS 7 系统守护进程所有权边界，而非暴力直写 SQLite**：
   - iOS 7 的 `Photos.sqlite` 由 `assetsd` 独占托管，外部进程直接用 SQLite 改表极易引发 WAL 锁冲突、缓存不一致或触发系统重建数据库。

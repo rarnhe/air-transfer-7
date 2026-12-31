@@ -6,8 +6,15 @@
 
 1. 点击图标，确认监听成功后显示真实端口。再点关闭，角标应消失。测试端口占用、SpringBoard 重启、进程异常退出和 launchd 恢复。活动期间每两秒检查一次进程。
 2. 分别上传横屏、带旋转信息的竖屏、同名视频。检查封面、方向和比例。优先取第 1 秒或短片中点，失败时回退到起始帧。封面最长边 640 像素，清空 genre，保留电影下载分类。导入前尝试无转码封装，仅写入文件名标题和 JPEG 封面。封装失败时沿用原文件，日志会出现 Using original movie without embedded tags。
-3. 下载入队后最多等待 120 秒。两次读到同一新增媒体 ID、匹配的标题和时长、可用资源 URL 和可读取的封面才确认成功。若超时，请先核对视频 App，避免重复导入。系统回退照片库时按照片处理。
+3. 下载入队后最多等待 120 秒。两次读到同一新增媒体 ID、匹配的标题和时长、可用资源 URL 才确认成功，封面单独核验。若超时，请先核对视频 App，避免重复导入。系统回退照片库时按照片处理。
 4. 关闭共享、重启设备和 iTunes 同步后分别复查标题、封面及“相关内容”是否消失。再次启动服务时在 `/var/mobile/Library/AirTransfer7/daemon.log` 查看 Movie audit。用 token 关联原始文件名、persistentID 和当前标题。最近 128 条已确认记录保存在同目录的 `verified-videos.plist`。该记录含个人媒体标题，分享日志前请脱敏。已有视频不会自动改名或补封面。
+
+### 视频导入与同步核验
+
+- 视频导入使用原始内容 SHA-256 派生的本地队列编号，冲突时顺延。相同内容共用编号。不会标记为购买或重新下载。原名、扩展名、别名和摘要保存在运行目录的 `movie-identities.plist`，该映射长期保留，注意文件名隐私。仅当能读取可信的视频创建日期时才填写年份。
+- iOS 7 跳过不支持的元数据类型设置。封装超过 30 秒或无法截图时继续提交原片。队列接受后不要立即关闭服务，系统仍需从本机读取文件。若日志只有 Queue 而没有 Enqueued movie，请检查紧随的 StoreServices 错误。若有 Enqueued movie，检查 video_import 的 HTTP 状态和 Verified movie。
+- 在同步前后分别开启一次共享，等 Movie audit 写完后分别保存当次启动的日志段为 before.log 和 after.log，执行 `node script/check-video-sync.ts before.log after.log`。仅有 unchanged 算通过。编号缺失、标题变更、封面 32×32 灰度指纹变化或缺失会提示复查。缺少基线不能证明封面持久。不会修改系统资料库。
+- 在视频 App 打开影片列表，切出再返回，停留两秒。在 `/var/mobile/Media/PhotoData/AirTransfer7IPC/photos.log` 中查 Poster probe，结合截图对照父视图、图片尺寸、显示框和 contentMode。探针只读，可能包含其他图片视图。分别检查横屏、竖屏和 iTunes 影片；原生海报网格仍由系统控制。
 
 ## Windows 11 与 iOS 7 局域网双向传输
 

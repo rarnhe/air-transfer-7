@@ -1,3 +1,5 @@
+#import <CommonCrypto/CommonDigest.h>
+#import <UIKit/UIImage.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <Foundation/Foundation.h>
 #import <JavaScriptCore/JavaScriptCore.h>
@@ -1736,17 +1738,22 @@ static BOOL TagQueuedMovie(AVURLAsset *asset, NSString *path, NSString *title, N
     name.keySpace = AVMetadataKeySpaceiTunes;
     name.key = AVMetadataiTunesMetadataKeySongName;
     name.value = title;
-    name.dataType = @"com.apple.metadata.datatype.UTF-8";
+    if ([name respondsToSelector:@selector(setDataType:)]) name.dataType = @"com.apple.metadata.datatype.UTF-8";
     AVMutableMetadataItem *cover = [AVMutableMetadataItem metadataItem];
     cover.keySpace = AVMetadataKeySpaceiTunes;
     cover.key = AVMetadataiTunesMetadataKeyCoverArt;
     cover.value = [NSData dataWithContentsOfFile:artPath];
-    cover.dataType = @"com.apple.metadata.datatype.JPEG";
+    if ([cover respondsToSelector:@selector(setDataType:)]) cover.dataType = @"com.apple.metadata.datatype.JPEG";
     if (!cover.value) return NO;
     session.metadata = @[name, cover];
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     [session exportAsynchronouslyWithCompletionHandler:^{ dispatch_semaphore_signal(done); }];
-    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 30LL * NSEC_PER_SEC))) {
+        [session cancelExport];
+        unlink(temp.fileSystemRepresentation);
+        AppendLog(@"Movie tagging timeout; retaining original");
+        return NO;
+    }
     if (session.status == AVAssetExportSessionStatusCompleted &&
         rename(temp.fileSystemRepresentation, path.fileSystemRepresentation) == 0) return YES;
     AppendLog([NSString stringWithFormat:@"Movie tagging failed: %@", session.error]);
@@ -1810,9 +1817,60 @@ static NSString *ReceiptPath(void) {
     return [BaseDir() stringByAppendingPathComponent:@"verified-videos.plist"];
 }
 
-static void RecordMovie(NSNumber *pid, NSString *title, NSString *token) {
+// Derive the local queue identifier from original bytes, before optional tagging.
+// Keep the full digest and resolve local collisions without claiming a purchase.
+static NSDictionary *MovieIdentity(NSString *path, NSString *filename, NSString *token) {
+    FILE *input = fopen(path.fileSystemRepresentation, "rb");
+    if (!input) return nil;
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    unsigned char buffer[32768], digest[CC_SHA256_DIGEST_LENGTH];
+    size_t n;
+    while ((n = fread(buffer, 1, sizeof buffer, input))) CC_SHA256_Update(&ctx, buffer, (CC_LONG)n);
+    BOOL failed = ferror(input) != 0;
+    fclose(input);
+    if (failed) return nil;
+    CC_SHA256_Final(digest, &ctx);
+    NSMutableString *hash = [NSMutableString string];
+    for (unsigned i=0; i<sizeof digest; ++i) [hash appendFormat:@"%02x", digest[i]];
+    NSString *index = [BaseDir() stringByAppendingPathComponent:@"movie-identities.plist"];
+    NSMutableDictionary *map = [NSMutableDictionary dictionaryWithContentsOfFile:index];
+    if (!map && [[NSFileManager defaultManager] fileExistsAtPath:index]) return nil;
+    if (!map) map = [NSMutableDictionary dictionary];
+    uint32_t value = 0;
+    memcpy(&value, digest, sizeof value);
+    value = (value & 0x7fffffff) ?: 1;
+    while (map[@(value).stringValue] && ![map[@(value).stringValue][@"sha256"] isEqual:hash])
+        value = value == INT32_MAX ? 1 : value + 1;
+    NSString *key = @(value).stringValue;
+    NSMutableArray *names = [map[key][@"names"] mutableCopy] ?: [NSMutableArray array];
+    if (![names containsObject:filename]) [names addObject:filename];
+    NSDictionary *entry = @{@"sha256": hash, @"names":names, @"fileName":filename, @"token":token, @"itemId":@(value)};
+    map[key] = entry;
+    if (![map writeToFile:index atomically:YES]) AppendLog(@"Cannot persist original name map");
+    return entry;
+}
+
+static NSString *ArtworkSignature(MPMediaItem *item) {
+    MPMediaItemArtwork *art = [item valueForProperty:MPMediaItemPropertyArtwork];
+    if (!art || art.bounds.size.width <= 0 || art.bounds.size.height <= 0) return @"";
+    UIImage *image = [art imageWithSize:CGSizeMake(80,80)];
+    if (!image.CGImage) return @"";
+    unsigned char pixels[32*32] = {0};
+    CGColorSpaceRef gray = CGColorSpaceCreateDeviceGray();
+    CGContextRef ctx = CGBitmapContextCreate(pixels,32,32,8,32,gray,kCGImageAlphaNone);
+    CGColorSpaceRelease(gray);
+    if (!ctx) return @"";
+    CGContextDrawImage(ctx,CGRectMake(0,0,32,32),image.CGImage);
+    CGContextRelease(ctx);
+    unsigned char hash[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(pixels,sizeof pixels,hash);
+    return [[NSData dataWithBytes:hash length:sizeof hash] base64EncodedStringWithOptions:0];
+}
+
+static void RecordMovie(NSNumber *pid, NSString *title, NSString *token, NSDictionary *identity, NSString *signature) {
     NSMutableArray *items = [NSMutableArray arrayWithContentsOfFile:ReceiptPath()] ?: [NSMutableArray array];
-    [items addObject:@{@"id": pid.stringValue, @"title": title, @"token": token}];
+    [items addObject:@{@"id": pid.stringValue, @"title": title, @"token": token, @"source":identity, @"art":signature}];
     while (items.count > 128) [items removeObjectAtIndex:0];
     if (![items writeToFile:ReceiptPath() atomically:YES]) AppendLog(@"Cannot save video diagnostic history");
 }
@@ -1828,16 +1886,18 @@ static void AuditMovies(void) {
     for (NSDictionary *record in records) {
         MPMediaItem *item = movies[record[@"id"]];
         NSString *name = [item valueForProperty:MPMediaItemPropertyTitle];
-        MPMediaItemArtwork *art = [item valueForProperty:MPMediaItemPropertyArtwork];
-        BOOL readable = art && [art imageWithSize:CGSizeMake(80, 80)] != nil;
-        AppendLog([NSString stringWithFormat:@"Movie audit token=%@ persistentID=%@ original=%@ current=%@ artwork=%d",
-                   record[@"token"], record[@"id"], record[@"title"], name ?: @"<unavailable>", readable]);
+        NSString *art = ArtworkSignature(item);
+        NSString *status = !item ? @"missing-id" : ![name isEqual:record[@"title"]] ? @"title-changed" :
+            !art.length ? @"art-missing" : ![record[@"art"] length] ? @"no-baseline" :
+            ![art isEqual:record[@"art"]] ? @"art-changed" : @"unchanged";
+        AppendLog([NSString stringWithFormat:@"Movie audit token=%@ persistentID=%@ file=%@ original=%@ current=%@ status=%@",
+                   record[@"token"], record[@"id"], record[@"source"][@"fileName"], record[@"title"], name, status]);
     }
 }
 
 // Confirm two fresh library reads for the same new ID. Do not retry the download
 // on a timeout: the store may still be finishing it asynchronously.
-static NSDictionary *VerifyMovie(NSSet *before, NSString *title, NSString *token, double seconds) {
+static NSDictionary *VerifyMovie(NSSet *before, NSString *title, NSString *token, double seconds, NSDictionary *identity) {
     if (!before) return @{@"ok": @NO, @"error": @"视频已排队，无法读取导入前的媒体库，请在视频 App 核对"};
     NSTimeInterval end = [NSProcessInfo processInfo].systemUptime + 120;
     NSNumber *previous = nil;
@@ -1846,6 +1906,7 @@ static NSDictionary *VerifyMovie(NSSet *before, NSString *title, NSString *token
         @autoreleasepool {
             [NSThread sleepForTimeInterval:1.0];
             NSNumber *match = nil;
+            NSString *signature = @"";
             for (MPMediaItem *item in MovieItems()) {
                 NSNumber *pid = [item valueForProperty:MPMediaItemPropertyPersistentID];
                 if (!pid.unsignedLongLongValue || [before containsObject:pid]) continue;
@@ -1859,25 +1920,21 @@ static NSDictionary *VerifyMovie(NSSet *before, NSString *title, NSString *token
                 }
                 if (![name isEqualToString:title] || !url || !isfinite(duration) || duration <= 0 ||
                     (seconds > 0 && fabs(duration - seconds) > 1.0)) continue;
-                MPMediaItemArtwork *art = [item valueForProperty:MPMediaItemPropertyArtwork];
-                CGSize size = art.bounds.size;
-                if (!art || size.width <= 0 || size.height <= 0) continue;
-                CGFloat scale = MIN(1.0, 160.0 / MAX(size.width, size.height));
-                if (![art imageWithSize:CGSizeMake(size.width * scale, size.height * scale)]) continue;
+                signature = ArtworkSignature(item);
                 if (match) return @{@"ok": @NO, @"error": @"出现多个同名新视频，无法确认入库记录"};
                 match = pid;
             }
             if (match && [previous isEqual:match]) {
-                AppendLog([NSString stringWithFormat:@"Verified movie token=%@ persistentID=%@ title=%@ artwork=readable",
-                           token, match, title]);
-                RecordMovie(match, title, token);
+                AppendLog([NSString stringWithFormat:@"Verified movie token=%@ persistentID=%@ title=%@ artwork=%d",
+                           token, match, title, (int)(signature.length > 0)]);
+                RecordMovie(match, title, token, identity, signature);
                 return @{@"ok": @YES, @"target": @"videos", @"token": token, @"persistentID": match};
             }
             previous = match;
         }
     } while ([NSProcessInfo processInfo].systemUptime < end);
     AppendLog([NSString stringWithFormat:@"Video verification timed out token=%@ title=%@", token, title]);
-    return @{@"ok": @NO, @"error": @"视频已排队，未确认新视频、标题或封面，请在视频 App 核对后再重试"};
+    return @{@"ok": @NO, @"error": @"视频已排队，未确认新视频、标题或时长，请在视频 App 核对后再重试"};
 }
 
 static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName, NSString *albumName, int boundPort) {
@@ -1948,14 +2005,14 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
         NSString *localUrl = [NSString stringWithFormat:@"http://127.0.0.1:%d/__video_import/%@", boundPort, token];
 
         NSString *artPath = [queuedPath stringByAppendingString:@".jpg"];
-        if (!WriteVideoPoster(avAsset, artPath)) {
-            AppendLog([NSString stringWithFormat:@"Poster generation failed token=%@", token]);
-            return @{@"ok": @NO, @"error": @"无法生成视频第一帧封面，未加入下载队列"};
-        }
-        if (!TagQueuedMovie(avAsset, queuedPath, displayTitle, artPath)) {
+        NSDictionary *identity = MovieIdentity(queuedPath, fileName ?: displayTitle, token);
+        if (!identity) return @{@"ok":@NO, @"error":@"无法读取视频或原始文件名索引"};
+        NSDate *created = avAsset.creationDate.dateValue;
+        BOOL poster = WriteVideoPoster(avAsset, artPath);
+        if (!poster || !TagQueuedMovie(avAsset, queuedPath, displayTitle, artPath)) {
             AppendLog([NSString stringWithFormat:@"Using original movie without embedded tags token=%@", token]);
         }
-        NSString *artURL = [localUrl stringByAppendingString:@".jpg"];
+        NSString *artURL = poster ? [localUrl stringByAppendingString:@".jpg"] : @"";
         NSSet *before = ExistingMovieIDs();
         AppendLog([NSString stringWithFormat:@"Before movie import token=%@ title=%@ existingMovies=%lu",
                    token, displayTitle, (unsigned long)before.count]);
@@ -1980,9 +2037,18 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
             }
         };
 
+        NSMutableDictionary *download = [payload mutableCopy];
+        NSMutableDictionary *metadata = [payload[@"metadata"] mutableCopy];
+        metadata[@"itemId"] = identity[@"itemId"];
+        if (created && [created timeIntervalSinceNow] <= 86400) {
+            metadata[@"releaseDate"] = created;
+            metadata[@"year"] = @([[[NSCalendar alloc] initWithCalendarIdentifier:NSGregorianCalendar] components:NSCalendarUnitYear fromDate:created].year);
+        }
+        download[@"metadata"] = metadata;
+        AppendLog([NSString stringWithFormat:@"Queue token=%@ localId=%@ created=%@ poster=%d", token, identity[@"itemId"], created, poster]);
         IMP initDictImp = [metaClass instanceMethodForSelector:initDictSel];
         id (*initDictFn)(id, SEL, id) = (id (*)(id, SEL, id))initDictImp;
-        id metad = initDictFn([metaClass alloc], initDictSel, payload);
+        id metad = initDictFn([metaClass alloc], initDictSel, download);
         if (metad && [metad respondsToSelector:setKindSel]) {
             ((void (*)(id, SEL, id))[metad methodForSelector:setKindSel])(metad, setKindSel, movieKind);
         }
@@ -1999,7 +2065,7 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
             BOOL ok = addDlFn(dlQueue, addDlSel, downl);
             if (ok) {
                 AppendLog([NSString stringWithFormat:@"Enqueued movie (%@) '%@' into Videos.app (%@)", movieKind, fileName, localUrl]);
-                return VerifyMovie(before, displayTitle, token, durSec);
+                return VerifyMovie(before, displayTitle, token, durSec, identity);
             }
             AppendLog([NSString stringWithFormat:@"SSDownloadQueue addDownload: returned NO for '%@' (kind=%@); falling back to Photos app", fileName, movieKind]);
         } else {

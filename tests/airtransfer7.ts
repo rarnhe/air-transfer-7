@@ -1,3 +1,4 @@
+import {compareVideoAudits} from '../script/check-video-sync.ts';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
@@ -36,7 +37,26 @@ for (const marker of ['gen.appliesPreferredTrackTransform = YES', 'copyCGImageAt
 
 const payload = daemon.slice(daemon.indexOf('NSDictionary *payload =', daemon.indexOf('static NSDictionary *SaveVideoToVideosApp')), daemon.indexOf('IMP initDictImp'));
 assert(payload.includes('@"itemName": displayTitle'));
-assert(!/@"(itemId|is-purchased-redownload|purchaseDate|description|longDescription)"/.test(payload));
+assert(!/@"(is-purchased-redownload|purchaseDate|description|longDescription)"/.test(payload));
+assert(payload.includes('metadata[@"itemId"] = identity[@"itemId"]'));
+assert(payload.includes('avAsset.creationDate') || daemon.includes('avAsset.creationDate.dateValue'));
+assert(daemon.includes('movie-identities.plist') && daemon.includes('CC_SHA256_Update'));
+assert.equal(daemon.match(/respondsToSelector:@selector\(setDataType:\)/g)?.length,2);
+const tagging=daemon.slice(daemon.indexOf('static BOOL TagQueuedMovie'),daemon.indexOf('static BOOL WriteVideoPoster'));
+assert(!tagging.includes('DISPATCH_TIME_FOREVER'));
+assert(daemon.includes('if (!poster || !TagQueuedMovie'));
+assert(native('photos/AirTransferPhotos.m').includes('Poster probe parent='));
+const audit=(status:string,id='18446744073709551601') =>
+  'Movie audit token=sample.mp4 persistentID='+id+' file=旅行 1.mp4 original=旅行 1 current=旅行 1 status='+status+'\n';
+const base=audit('unchanged');
+for(const status of ['unchanged','missing-id','art-missing','title-changed','art-changed','no-baseline']){
+  assert.equal(compareVideoAudits(base,base+audit(status))[0].result,status);
+}
+assert.equal(compareVideoAudits(base,'')[0].result,'missing-audit');
+assert.equal(compareVideoAudits(base,audit('unchanged','777'))[0].result,'id-changed');
+assert.equal(compareVideoAudits(audit('art-missing'),base)[0].result,'invalid-baseline');
+assert.throws(()=>compareVideoAudits('',base));
+console.log('Video sync audit fixtures: title, artwork, missing records, 64-bit ID and invalid baseline PASS');
 
 // Run the shipped browser upload completion and polling functions against a simulated daemon.
 const html = read('assets/index.html');

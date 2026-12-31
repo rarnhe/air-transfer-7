@@ -1965,7 +1965,7 @@ h1{
         } else {
           var video = upState.uploadedVideos[0] || '';
           if (d.videos > 0) {
-            notifyIos7UploadComplete('视频', d.videos + ' 个视频已入库并确认封面', '', 'videos', video);
+            notifyIos7UploadComplete('视频', d.videos + ' 个视频已确认入库', '', 'videos', video);
           }
           if (batchDone > d.videos) {
             notifyIos7UploadComplete('照片', (batchDone - d.videos) + ' 个文件已入库', upState.uploadedAlbums[0] || '', 'photos', '');

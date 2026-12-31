@@ -2165,30 +2165,6 @@ static void InstallVideosAppDeepLinkHooks(void) {
     PhotosHelperLog(@"Installed Videos.app deep-link playback hooks");
 }
 
-// Loaded into assetsd too: resolve UIKit classes only inside Videos.
-static void MeasurePosterViews(id view, int depth, int *budget) {
-    if (!view || depth > 18 || *budget <= 0) return;
-    --*budget;
-    if ([view isKindOfClass:NSClassFromString(@"UIImageView")]) {
-        id image = [view valueForKey:@"image"];
-        if (image && ![[view valueForKey:@"hidden"] boolValue]) {
-            PhotosHelperLog([NSString stringWithFormat:@"Poster probe parent=%@ frame=%@ image=%@ mode=%@",
-                NSStringFromClass([[view valueForKey:@"superview"] class]), [view valueForKey:@"frame"],
-                [image valueForKey:@"size"], [view valueForKey:@"contentMode"]]);
-        }
-    }
-    for (id child in [view valueForKey:@"subviews"]) MeasurePosterViews(child, depth+1, budget);
-}
-
-static void SchedulePosterProbe(void) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2LL*NSEC_PER_SEC),dispatch_get_main_queue(), ^{
-        id root = FindKeyWindowRootViewController();
-        if (!root || ![[root valueForKey:@"isViewLoaded"] boolValue]) return;
-        int budget = 400;
-        MeasurePosterViews([root valueForKey:@"view"],0,&budget);
-    });
-}
-
 __attribute__((constructor))
 static void AirTransferPhotosInit(void) {
     NSString *procName = [[NSProcessInfo processInfo] processName] ?: @"";
@@ -2223,11 +2199,6 @@ static void AirTransferPhotosInit(void) {
     if ([procName isEqualToString:@"Videos"] || [bundleId isEqualToString:@"com.apple.videos"]) {
         gHelperTag = @"VideosDeepLink";
         InstallVideosAppDeepLinkHooks();
-        [[NSNotificationCenter defaultCenter] addObserverForName:@"UIApplicationDidBecomeActiveNotification"
-            object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
-                (void)note;
-                SchedulePosterProbe();
-            }];
         return;
     }
 }

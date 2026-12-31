@@ -709,6 +709,21 @@ function testIos7MediaLibraryRouting(sampleDir: string): void {
       queuedImports.map(q => q.bytes.toString()),
       ['AAA', 'BBB', 'CCC']
     );
+    // 1s 32x32 MPEG-4, generated with ffmpeg color source, including an existing title.
+    const original = Buffer.from("AAAAHGZ0eXBpc29tAAACAGlzb21pc28ybXA0MQAAAAhmcmVlAAAAN21kYXQAAAGzABAHAAABthYFGCobYHgFsbbfvwAAwkYKhtgeAWxtt+8AAAG2XwI7AADCbwAAA4Btb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAAPoAAAD6AABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAACh3RyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAAD6AAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAIAAAACAAAAAAACRlZHRzAAAAHGVsc3QAAAAAAAAAAQAAA+gAAAAAAAEAAAAAAf9tZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAAEAAAABAAFXEAAAAAAAtaGRscgAAAAAAAAAAdmlkZQAAAAAAAAAAAAAAAFZpZGVvSGFuZGxlcgAAAAGqbWluZgAAABR2bWhkAAAAAQAAAAAAAAAAAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAAAAABAAABanN0YmwAAADqc3RzZAAAAAAAAAABAAAA2m1wNHYAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAIAAgAEgAAABIAAAAAAAAAAETTGF2YzYxLjE5LjEwMSBtcGVnNAAAAAAAAAAAAAAAAAAY//8AAABgZXNkcwAAAAADgICATwABAASAgIBBIBEAAAAAAw1AAAABeAWAgIAvAAABsAEAAAG1iRMAAAEAAAABIADEjYgAFQEEBBRDAAABskxhdmM2MS4xOS4xMDEGgICAAQIAAAAQcGFzcAAAAAEAAAABAAAAFGJ0cnQAAAAAAAMNQAAAAXgAAAAYc3R0cwAAAAAAAAABAAAAAgAAIAAAAAAUc3RzcwAAAAAAAAABAAAAAQAAABxzdHNjAAAAAAAAAAEAAAABAAAAAgAAAAEAAAAcc3RzegAAAAAAAAAAAAAAAgAAACQAAAALAAAAFHN0Y28AAAAAAAAAAQAAACwAAACFdWR0YQAAAH1tZXRhAAAAAAAAACFoZGxyAAAAAAAAAABtZGlyYXBwbAAAAAAAAAAAAAAAAFBpbHN0AAAAJKluYW0AAAAcZGF0YQAAAAEAAAAA5Y6f5pyJ5qCH6aKYAAAAJKl0b28AAAAcZGF0YQAAAAEAAAAATGF2ZjYxLjcuMTAz","base64");
+    for (const name of ['holiday.mp4','holiday.mov']) {
+      const tmp = path.join(baseDir, name + '.part');
+      fs.writeFileSync(tmp, original);
+      const query = 'name=' + name + '&folder=&append=0&final=1';
+      const response = streamHandler!({method:'POST',url:'/api/upload?'+query,path:'/api/upload',
+        query,headers:{},bodyText:'',bodyBase64:'',bodyFilePath:tmp,remoteAddress:'192.168.1.10'});
+      assert.equal(response.status,200);
+      const queued = queuedImports.at(-1)!;
+      assert.equal(queued.routeKind,'videos');
+      assert.equal(queued.fileName,name);
+      assert.deepEqual(queued.bytes,original);
+    }
+    console.log('Original video bytes preserved at native queue boundary');
     streamCtx.AirTransfer7Host.stop();
 
     console.log('iOS 7 media routing OK: inbox staging, Photos+albums, Videos.app, fallback, plain file, mkdir->album, synced album list/delete, system notify, zero-Base64 FIFO queue');

@@ -27,25 +27,17 @@ assert(read('src/host/ios7.ts').includes("options.title || '"+app.defaultTitle+"
 assert(!pack.includes('kTCCServiceMicrophone'));
 assert(daemon.includes('PostStateSync(((uint64_t)getpid() << 16) | (uint16_t)self.boundPort)'));
 assert(tweak.includes('kill(pid, 0)') && tweak.includes('gBadgePort > 0 ? @(gBadgePort) : nil'));
-for (const marker of ['gen.appliesPreferredTrackTransform = YES', 'copyCGImageAtTime:kCMTimeZero',
-  '@"genre": @""', '@"kind": movieKind', '@"artworkURL": artURL', '@"url": artURL',
-  'AVMetadataiTunesMetadataKeySongName', 'AVMetadataiTunesMetadataKeyCoverArt',
-  'TagQueuedMovie(avAsset, queuedPath, displayTitle, artPath)', 'AVAssetExportPresetPassthrough',
-  'return VerifyMovie(', 'MPMediaItemPropertyArtwork','[before containsObject:pid]', 'AuditMovies();']) {
-  assert(daemon.includes(marker), marker);
-}
-
-const payload = daemon.slice(daemon.indexOf('NSDictionary *payload =', daemon.indexOf('static NSDictionary *SaveVideoToVideosApp')), daemon.indexOf('IMP initDictImp'));
-assert(payload.includes('@"itemName": displayTitle'));
-assert(!/@"(is-purchased-redownload|purchaseDate|description|longDescription)"/.test(payload));
-assert(payload.includes('metadata[@"itemId"] = identity[@"itemId"]'));
-assert(payload.includes('avAsset.creationDate') || daemon.includes('avAsset.creationDate.dateValue'));
+const movie = daemon.slice(daemon.indexOf('static NSDictionary *SaveVideoToVideosApp'),daemon.indexOf('#pragma mark - Fast File Move'));
+assert(movie.includes('return VerifyMovie(') && movie.includes('rename([filePath UTF8String], [queuedPath UTF8String])'));
+assert(daemon.includes('[before containsObject:pid]') && daemon.includes('AuditMovies();'));
 assert(daemon.includes('movie-identities.plist') && daemon.includes('CC_SHA256_Update'));
-assert.equal(daemon.match(/respondsToSelector:@selector\(setDataType:\)/g)?.length,2);
-const tagging=daemon.slice(daemon.indexOf('static BOOL TagQueuedMovie'),daemon.indexOf('static BOOL WriteVideoPoster'));
-assert(!tagging.includes('DISPATCH_TIME_FOREVER'));
-assert(daemon.includes('if (!poster || !TagQueuedMovie'));
-assert(native('photos/AirTransferPhotos.m').includes('Poster probe parent='));
+assert(!/AVAssetExportSession|AVAssetImageGenerator|AVMutableMetadataItem|TagQueuedMovie|WriteVideoPoster|MPMediaItemPropertyArtwork/.test(daemon));
+const payload = movie.slice(movie.indexOf('NSDictionary *payload ='),movie.indexOf('IMP initDictImp'));
+assert.deepEqual(Array.from(payload.matchAll(/@"([^"]+)":/g),m=>m[1]),
+  ['URL','kind','metadata','duration','fileExtension','itemName','kind']);
+assert(payload.includes('@"duration": @(durationMs)') && payload.includes('@"itemName": displayTitle'));
+assert(movie.includes('initDictSel, payload)'));
+assert(!native('photos/AirTransferPhotos.m').includes('Poster probe'));
 const audit=(status:string,id='18446744073709551601') =>
   'Movie audit token=sample.mp4 persistentID='+id+' file=旅行 1.mp4 original=旅行 1 current=旅行 1 status='+status+'\n';
 const base=audit('unchanged');

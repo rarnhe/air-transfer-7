@@ -203,7 +203,7 @@ async function prestageMissingTheosArchives(projectRoot: string): Promise<void> 
 }
 
 async function main(): Promise<void> {
-  // 1. Build dist/transfer_ios7.js, dist/transfer_cscript.js, and flat .reg files
+  // 1. Build dist/bundle.js, dist/transfer_cscript.js, and flat .reg files
   await buildRelease({ projectRoot: ROOT });
 
   // 2. Pre-download any missing Theos / SDK / Clang toolchain / ldid archives on host side

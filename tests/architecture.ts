@@ -95,7 +95,7 @@ function testHexagonalAndAssetDistLayout(): void {
   assert(!fs.existsSync(path.join(assetsDir, 'album.html')));
   assert(!fs.existsSync(path.join(assetsDir, 'login.html')));
 
-  // dist/ must have ZERO subdirectories, ONLY transfer_cscript.js and transfer_ios7.js as .js files,
+  // dist/ must have ZERO subdirectories, ONLY transfer_cscript.js and bundle.js as .js files,
   // and UTF-16LE .reg files saved directly in dist/
   const distDir = path.resolve(projectRoot, 'dist');
   assert(fs.existsSync(distDir), 'Missing dist/ directory');
@@ -108,7 +108,7 @@ function testHexagonalAndAssetDistLayout(): void {
     .filter(e => e.isFile() && e.name.endsWith('.js'))
     .map(e => e.name)
     .sort();
-  assert.deepEqual(jsOutputs, ['transfer_cscript.js', 'transfer_ios7.js']);
+  assert.deepEqual(jsOutputs, ['bundle.js', 'transfer_cscript.js']);
 
   const installRegPath = path.join(distDir, 'install-folder-share.reg');
   const uninstallRegPath = path.join(distDir, 'uninstall-folder-share.reg');
@@ -251,12 +251,11 @@ function testClassicJScriptCompilerAndSharedCodecs(): void {
   );
   const daemonSource = fs.readFileSync(path.resolve(process.cwd(), 'src/native/daemon/main.m'), 'utf8');
   assert(
-    daemonSource.includes('SSDownloadKindMovie') &&
-      daemonSource.includes('@"feature-movie"') &&
-      !daemonSource.includes('@"kind": @"music-video"'),
-    'src/native/daemon/main.m must import single videos using SSDownloadKindMovie (feature-movie) instead of music-video'
+    daemonSource.includes('ML3Track') && daemonSource.includes('populateLocationPropertiesWithPath:') &&
+      !/SSDownload|__video_import|SharedMediaDownloadQueue/.test(daemonSource),
+    'Single videos must use MusicLibrary without the purchase queue'
   );
-  const photosHelperSource = fs.readFileSync(path.resolve(process.cwd(), 'src/native/photos/TransferPhotos.m'), 'utf8');
+  const photosHelperSource = fs.readFileSync(path.resolve(process.cwd(), 'src/native/photos/AirTransferPhotos.m'), 'utf8');
   assert(
     photosHelperSource.includes('RemoveAssetFromAlbum') &&
       photosHelperSource.includes('IsAssetInAlbum') &&
@@ -264,7 +263,7 @@ function testClassicJScriptCompilerAndSharedCodecs(): void {
       photosHelperSource.includes('savedPhotosAlbum') &&
       photosHelperSource.includes('albKind == 1000') &&
       photosHelperSource.includes('Asset albums after move:'),
-    'src/native/photos/TransferPhotos.m must exclude synced album assets from Camera Roll (kind=1000/1613) and verify inverse albums relationship'
+    'src/native/photos/AirTransferPhotos.m must exclude synced album assets from Camera Roll (kind=1000/1613) and verify inverse albums relationship'
   );
   assert(
     indexHtml.includes('id="stage-strip"') &&

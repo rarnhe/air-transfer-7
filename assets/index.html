@@ -96,23 +96,28 @@ h1{
 
 /* Share URL Copy Bar */
 .share-bar{
+  display:-webkit-flex;display:flex;
+  -webkit-align-items:center;align-items:center;
+  -webkit-justify-content:space-between;justify-content:space-between;
+  text-align:left;
   margin-top:14px;padding:8px 10px;
   background:#f2eee4;border:1px solid #dcd5c5;
   -webkit-border-radius:10px;border-radius:10px;
   overflow:hidden;
 }
+.share-address{min-width:0}
 .share-label{
   display:inline-block;font-size:12px;color:#7c6a52;font-weight:600;
   margin-right:8px;vertical-align:middle;
 }
 .share-url{
-  display:inline-block;max-width:72%;
+  display:inline;
   font-family:"SFMono-Regular",Menlo,Consolas,monospace;
   font-size:13px;color:#1a4b3f;
   word-break:break-all;vertical-align:middle;
 }
 .btn-copy{
-  float:right;padding:5px 12px;font-size:12px;font-weight:600;
+  -webkit-flex:none;flex:none;white-space:nowrap;margin-left:8px;padding:5px 12px;font-size:12px;font-weight:600;
   background:#fff;color:#1b4f41;border:1px solid #c7c0b0;
   -webkit-border-radius:7px;border-radius:7px;cursor:pointer;
 }
@@ -561,8 +566,7 @@ h1{
   .switch-emblem{width:50px;height:50px}
   h1{font-size:21px}
   .tile-wrap{width:50%}
-  .share-url{max-width:100%;display:block;margin:4px 0 8px}
-  .btn-copy{float:none;display:inline-block}
+  .share-label{display:block;margin-right:0}
   .row-left{float:none;width:100%;padding-right:0}
   .row-actions{float:none;text-align:left;margin-top:8px}
   .row-btn{margin-left:0;margin-right:6px}
@@ -606,8 +610,8 @@ h1{
     </div>
 
     <div class="share-bar">
-      <span class="share-label">局域网地址</span>
-      <span id="share-url-text" class="share-url">@@SHARE_URL@@</span>
+      <div class="share-address"><span class="share-label">局域网地址</span>
+      <span id="share-url-text" class="share-url">@@SHARE_URL@@</span></div>
       <button id="btn-copy" class="btn-copy" type="button">复制地址</button>
     </div>
 
@@ -814,6 +818,7 @@ h1{
     videosCount: 0,
     filesCount: 0,
     queuedCount: 0,
+    batch: "",
     uploadedAlbums: [],
     uploadedVideos: [],
     targetFolder: '',
@@ -1906,27 +1911,35 @@ h1{
     var fallbackTotal = expectedTotal > 0 ? expectedTotal : 1;
     var consecutiveErrors = 0;
 
+    function unavailable() {
+      if (seq !== upState.importPollSeq || upState.running) { return; }
+      if (++consecutiveErrors < 6) {
+        upState.importPollTimer = setTimeout(pollOnce, 800);
+      } else {
+        clearImportPollTimer();
+        updateUploadPanel('上传完成，无法确认媒体库状态，请在 iPad 上核对', 100, true);
+      }
+    }
+
     function pollOnce() {
       if (seq !== upState.importPollSeq || upState.running) { return; }
       var xhr = new XMLHttpRequest();
-      xhr.open('GET', 'api/import-status?_=' + (new Date()).getTime(), true);
+      xhr.open('GET', 'api/import-status?batch=' + upState.batch + '&_=' + (new Date()).getTime(), true);
       xhr.timeout = 8000;
       xhr.onload = function () {
         if (seq !== upState.importPollSeq || upState.running) { return; }
         if (xhr.status < 200 || xhr.status >= 300) {
-          consecutiveErrors++;
-          if (consecutiveErrors < 6) {
-            upState.importPollTimer = setTimeout(pollOnce, 800);
-          }
+          unavailable();
+          return;
+        }
+
+        var d = null;
+        try { d = JSON.parse(xhr.responseText || '{}'); } catch (e) { d = null; }
+        if (!d || !d.ok || d.batchTotal !== expectedTotal || d.pending + d.batchDone + d.batchFailed !== expectedTotal) {
+          unavailable();
           return;
         }
         consecutiveErrors = 0;
-        var d = null;
-        try { d = JSON.parse(xhr.responseText || '{}'); } catch (e) { d = null; }
-        if (!d || !d.ok) {
-          upState.importPollTimer = setTimeout(pollOnce, 800);
-          return;
-        }
         var pending = Number(d.pending) || 0;
         var batchTotal = (typeof d.batchTotal === 'number' && d.batchTotal > 0) ? d.batchTotal : fallbackTotal;
         var batchDone = (typeof d.batchDone === 'number') ? d.batchDone : -1;
@@ -1937,8 +1950,8 @@ h1{
         var pct = batchTotal > 0 ? ((completed / batchTotal) * 100) : 100;
 
         if (pending > 0) {
-          updateUploadPanel('正在写入照片库 ' + completed + '/' + batchTotal, pct, false);
-          el('up-counts').textContent = '已入库 ' + completed + ' · 队列剩余 ' + pending + ' · 共 ' + batchTotal + ' 个文件';
+          updateUploadPanel('正在写入并核对媒体库 ' + completed + '/' + batchTotal, pct, false);
+          el('up-counts').textContent = '已入库 ' + batchDone + ' · 失败 ' + batchFailed + ' · 队列剩余 ' + pending + ' · 共 ' + batchTotal + ' 个文件';
           upState.importPollTimer = setTimeout(pollOnce, 500);
           return;
         }
@@ -1947,29 +1960,28 @@ h1{
         if (batchFailed > 0) {
           var errTail = d.lastError ? (' · 原因：' + d.lastError) : '';
           var okNum = batchDone >= 0 ? batchDone : Math.max(0, batchTotal - batchFailed);
-          updateUploadPanel('照片库写入结束：成功 ' + okNum + ' 个，失败 ' + batchFailed + ' 个' + errTail, 100, true);
+          updateUploadPanel('媒体库写入结束：成功 ' + okNum + ' 个，失败 ' + batchFailed + ' 个' + errTail, 100, true);
           el('up-counts').textContent = '已入库 ' + okNum + ' · 失败 ' + batchFailed + ' · 共 ' + batchTotal + ' 个文件';
         } else {
-          updateUploadPanel('全部 ' + batchTotal + ' 个文件已写入照片库（系统通知已发送）', 100, false);
+          var video = upState.uploadedVideos[0] || '';
+          if (d.videos > 0) {
+            notifyIos7UploadComplete('视频', d.videos + ' 个视频已确认入库', '', 'videos', video);
+          }
+          if (batchDone > d.videos) {
+            notifyIos7UploadComplete('照片', (batchDone - d.videos) + ' 个文件已入库', upState.uploadedAlbums[0] || '', 'photos', '');
+          }
+          updateUploadPanel('全部 ' + batchTotal + ' 个文件已写入媒体库', 100, false);
           el('up-counts').textContent = '已入库 ' + batchTotal + ' · 失败 0 · 共 ' + batchTotal + ' 个文件';
         }
         fetchFileList(false);
         fetchSyncedAlbums(false);
       };
-      xhr.onerror = xhr.ontimeout = function () {
-        if (seq !== upState.importPollSeq || upState.running) { return; }
-        consecutiveErrors++;
-        if (consecutiveErrors < 6) {
-          upState.importPollTimer = setTimeout(pollOnce, 800);
-        }
-      };
-      try {
-        xhr.send(null);
-      } catch (e) {}
+      xhr.onerror = xhr.ontimeout = unavailable;
+      try { xhr.send(null); } catch (e) { unavailable(); }
     }
 
-    updateUploadPanel('正在写入照片库 0/' + fallbackTotal, 0, false);
-    el('up-counts').textContent = '已传完 ' + fallbackTotal + ' 个文件，正在排队写入照片库...';
+    updateUploadPanel('正在写入并核对媒体库 0/' + fallbackTotal, 0, false);
+    el('up-counts').textContent = '已传完 ' + fallbackTotal + ' 个文件，正在排队写入媒体库...';
     upState.importPollTimer = setTimeout(pollOnce, 200);
   }
 
@@ -1992,7 +2004,7 @@ h1{
       updateUploadPanel(summary, 100, true);
     } else if (meta.host === 'ios7' && upState.queuedCount > 0) {
       shouldPollIos7Import = true;
-      summary = '正在写入照片库 0/' + upState.queuedCount;
+      summary = '正在写入并核对媒体库 0/' + upState.queuedCount;
       updateUploadPanel(summary, 0, false);
     } else if (meta.host === 'ios7' && (upState.photosCount > 0 || upState.videosCount > 0)) {
       var parts = [];
@@ -2007,7 +2019,7 @@ h1{
       summary = '全部 ' + total + ' 个文件已写入共享目录' + avgSpeed;
       updateUploadPanel(summary, 100, false);
     }
-    if (meta.host === 'ios7' && !upState.cancelled && total > 0 && summary) {
+    if (meta.host === 'ios7' && !upState.cancelled && total > 0 && summary && !shouldPollIos7Import) {
       if (hasError) {
         if (upState.videosCount > 0 && upState.photosCount === 0) {
           var errVideo = upState.uploadedVideos.length > 0 ? upState.uploadedVideos[0] : '';
@@ -2177,6 +2189,7 @@ h1{
         );
 
         var url = 'api/upload?name=' + encodeURIComponent(resolvedName) +
+          (meta.host === 'ios7' ? '&batch=' + upState.batch : '') +
           '&folder=' + encodeURIComponent(entryFolder) +
           '&append=' + (isAppend ? '1' : '0') +
           '&final=' + (isFinal ? '1' : '0');
@@ -2398,6 +2411,7 @@ h1{
     upState.videosCount = 0;
     upState.filesCount = 0;
     upState.queuedCount = 0;
+    upState.batch = (new Date()).getTime().toString(36) + '-' + Math.random().toString(36).slice(2);
     upState.uploadedAlbums = [];
     upState.uploadedVideos = [];
     upState.targetFolder = meta.host === 'ios7' ? '' : (activeFolder || '');
@@ -2571,7 +2585,7 @@ h1{
 
     function showDaemonUnavailable() {
       setAlbumPickerMsg(
-        '未检测到 iPad 本机 Transfer 服务，请先返回桌面点击 Transfer 图标（亮绿灯）开启后再点重试。',
+        '未检测到 iPad 本机 Transfer 服务，请点击桌面上的 AirTransfer7 图标开启服务后重试。',
         true
       );
       el('btn-album-retry').className = 'btn btn-subtle';

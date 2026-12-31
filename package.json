@@ -1,7 +1,7 @@
 {
-  "name": "windows11-ios7-transfer",
+  "name": "AirTransfer7",
   "version": "1.0.0",
-  "description": "Hexagonal Windows 11 & jailbroken iOS 7 LAN folder and photo read/write transfer",
+  "description": "Headless iOS 7 Picture & Video Transfer",
   "type": "module",
   "main": "src/host/node.ts",
   "engines": {

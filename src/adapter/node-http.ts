@@ -131,7 +131,9 @@ export function build(
   refresh();
 
   const server = http.createServer(async (req, res) => {
+    const disconnected = () => req.aborted || res.destroyed || res.writableEnded || res.socket?.destroyed;
     try {
+      if (disconnected()) return;
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Referrer-Policy', 'no-referrer');
       res.setHeader('X-Frame-Options', 'DENY');
@@ -349,6 +351,8 @@ export function build(
       const isDownload = mode === 'original' || mode === 'download';
       const file = isDownload || !p.isImage ? p.full : await image(p, mode as 'thumb' | 'view');
 
+      // Rendering a thumbnail can outlive the browser tab or a cancelled image request.
+      if (disconnected()) return;
       if (isDownload) {
         res.setHeader('Content-Disposition', encodeContentDisposition(p.fileName, 'attachment'));
       } else {
@@ -381,7 +385,7 @@ export function build(
           'Content-Length': end - start + 1
         });
         if (req.method === 'HEAD') return res.end();
-        pipeline(fs.createReadStream(file, { start, end }), res, () => {});
+        await pipelineAsync(fs.createReadStream(file, { start, end }), res);
         return;
       }
 
@@ -390,9 +394,12 @@ export function build(
         'Content-Length': totalSize
       });
       if (req.method === 'HEAD') return res.end();
-      pipeline(fs.createReadStream(file), res, () => {});
+      await pipelineAsync(fs.createReadStream(file), res);
     } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (disconnected() && ['ERR_STREAM_UNABLE_TO_PIPE', 'ERR_STREAM_PREMATURE_CLOSE', 'ECONNRESET', 'EPIPE'].includes(code || '')) return;
       console.error('[http]', err);
+      if (disconnected()) return;
       if (!res.headersSent) txt(500, res, '请求处理失败');
       else res.destroy();
     }

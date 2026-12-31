@@ -34,7 +34,7 @@ export function start(opts?: HostStartOptions): HostStatus {
   var options = opts || {};
   var rootDir = options.rootDir || DEFAULT_ROOT;
   var port = typeof options.port === 'number' ? options.port : DEFAULT_PORT;
-  var title = options.title || 'iPad Photos';
+  var title = options.title || 'AirTransfer7';
   var openBrowser =
     typeof options.openBrowser === 'boolean'
       ? options.openBrowser
@@ -108,7 +108,7 @@ export function openGallery(): void {
     status: status,
     run: run
   };
-  g.TransferHost = hostApi;
+  g.AirTransfer7Host = hostApi;
   g.GalleryHost = hostApi;
   g.openGallery = openGallery;
 })();

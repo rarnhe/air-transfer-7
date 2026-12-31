@@ -81,7 +81,7 @@ function joinPosixUnderRoot(cleanRoot: string, relPath: string): string {
 }
 
 function getInboxDir(): string {
-  var base = '/var/mobile/Library/Transfer';
+  var base = '/var/mobile/Library/AirTransfer7';
   if (typeof __ios7GetBaseDir === 'function') {
     var custom = __ios7GetBaseDir();
     if (custom) base = String(custom);
@@ -134,7 +134,7 @@ function toSyncedVirtualFolder(albumName: string): string {
 
 export function createIos7Catalog(rootDir: string, shareTitle?: string): CatalogPort {
   var cleanRoot = normalizeRoot(rootDir);
-  var title = shareTitle || getBaseName(cleanRoot) || 'iPad Photos';
+  var title = shareTitle || getBaseName(cleanRoot) || 'AirTransfer7';
   var cachedSyncedRaw: SyncedAlbumDTO[] | null = null;
   var cachedSyncedAt = 0;
 

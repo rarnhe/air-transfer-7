@@ -173,7 +173,7 @@ export async function buildRelease(options: { projectRoot?: string; outputDir?: 
   const probe = '(function(){var p=' + patterns + ';for(var i=0;i<p.length;i++)new RegExp(p[i][0],p[i][1]);})();\n';
   const cscript = '/* Classic JScript / ASCII, ES3 checked */\n' + probe + payload + lowered.code + '\n';
   validateClassicJScript(cscript);
-  await writeFile(path.join(distDir, 'transfer_ios7.js'), ios7Code, 'utf8');
+  await writeFile(path.join(distDir, 'bundle.js'), ios7Code, 'utf8');
   await writeFile(path.join(distDir, 'transfer_cscript.js'), cscript.replace(/\r?\n/g, '\r\n'), 'ascii');
 
   // 3. Flat Windows 11 Explorer .reg files directly in dist/ (UTF-16LE with BOM)

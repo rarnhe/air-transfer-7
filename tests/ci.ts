@@ -29,6 +29,7 @@ async function run(): Promise<void> {
 
     // 1. Hexagonal architecture, flat dist/, single index.html, UTF-16LE .reg & Babel ES3 unit tests
     runTsTest('tests/architecture.ts', env);
+    runTsTest('tests/airtransfer7.ts', env);
     if (process.platform === 'win32') runTsTest('tests/windows.ts', env);
 
     // 2. Trusted LAN Node.js Read/Write HTTP server & SFTP transfer integration tests
@@ -47,7 +48,7 @@ async function run(): Promise<void> {
       assert(!entry.isDirectory(), `Subdirectory forbidden in dist/: ${entry.name}`);
     }
     const jsFiles = distEntries.filter(e => e.name.endsWith('.js')).map(e => e.name).sort();
-    assert.deepEqual(jsFiles, ['transfer_cscript.js', 'transfer_ios7.js']);
+    assert.deepEqual(jsFiles, ['bundle.js', 'transfer_cscript.js']);
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

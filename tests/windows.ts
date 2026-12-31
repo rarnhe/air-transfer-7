@@ -5,6 +5,8 @@ import os from 'node:os';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 
+execFileSync(process.execPath, ['dist/install-folder-share.ts','generate']);
+assert(fs.readFileSync('dist/install-folder-share.reg','utf16le').includes(path.resolve('dist/transfer_cscript.js').replaceAll('\\','\\\\')));
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'transfer test-'));
 const dist = path.join(temp, 'dist');
 const folder = "旅行 [2026] O'Brien";

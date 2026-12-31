@@ -87,6 +87,7 @@ export function selectLanInterface(
 }
 
 export function listPhysicalLanInterfaces(): LanInterface[] {
+  if (process.env.TRANSFER_LOOPBACK === "1") return [];
   const out: LanInterface[] = [];
   for (const [name, entries] of Object.entries(os.networkInterfaces())) {
     if (!entries || isVirtualAdapterName(name)) continue;

@@ -363,3 +363,34 @@ dpkg -i /var/mobile/com.local.airtransfer7_1.0.0_iphoneos-arm.deb
    - **改进建议**：在 Windows 启动逻辑中读取注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` 的 `ProxyEnable` 与 `ProxyOverride`；若检测到系统代理开启且未排除当前局域网网段，在本机控制页顶部给出醒目提示，并提供可选的辅助脚本一键将私有局域网网段（`192.168.*;10.*;172.16.*;127.0.0.1;<local>`）追加进系统代理绕行列表。
 
 
+
+## iOS 7 视频入库只读调查
+
+本次不切换入库机制。现有 StoreServices 路径未直接操作媒体数据库。编译用 SDK 的 MPMediaLibrary.h 中 addItemWithProductID 最低为 iOS 9.3，且参数为商店产品 ID。私有类是否能导入任意本地影片、自动分配普通同步目录，仍需验证。
+
+用新版 DEB、已有 USB 安装环境和一部已信任的越狱 iPad。可用 LIBIMOBILEDEVICE_DIR 指向包含 idevice_id.exe 和 iproxy.exe 的目录。命令使用本机 49228 端口、SSH 和 mobile 身份的独立诊断进程。仅在终端输入设备密码。诊断分支在服务初始化前退出，不启动分享，不写媒体库，不执行枚举出的私有方法。
+
+选择一段非敏感、未曾入库、可由 iTunes 原样同步的视频。每步只改变一个变量。按「视频」App 中该片是否显示「相关内容」传 yes 或 no，未观察就省略。以下 yes/no 是示例。使用现有配对资料库，若 iTunes 提示抹掉或替换内容，请停止。
+
+1. 上传前记录 base。通过 AirTransfer7 单独上传，确认入库后记录 air。
+2. 执行之前会触发改名的 iTunes 同步，记录 synced。如果电脑出现回传文件，比较时提供其实际路径。没有回传就省略最后一个参数。
+3. 通过 iTunes 正常同步原片后记录 control。若检测到重复项目被合并，不把它视为独立样本。也可用另一段全新影片独立记录 control0 和 control1，比较各自的新增条目。
+
+```bat
+node dist\install-ipa-deb.ts deb
+set "MOVIE=C:\Videos\test.mp4"
+node script\probe-media.ts capture base "%MOVIE%"
+node script\probe-media.ts capture air "%MOVIE%" yes
+node script\probe-media.ts compare base air
+node script\probe-media.ts capture synced "%MOVIE%" yes
+node script\probe-media.ts compare air synced "C:\Returned\1234567890123456789.mp4"
+node script\probe-media.ts capture control "%MOVIE%" no
+node script\probe-media.ts compare synced control
+```
+
+快照和报告写到 state/media-probe，已排除 Git 跟踪。快照含本机影片标题、资源 URL、文件路径及历史记录，分享前先脱敏。
+
+- methods 保存该进程实际加载的相关类、类方法和实例方法、Objective-C 类型编码。imports 和 storage 仅按选择器名称筛选线索，空结果不证明其他进程也没有接口。
+- paths 只列出 Purchases 与 iTunes_Control/Music 中大小和 SHA-256 均匹配的文件。若 iTunes 转码、文件在其他目录或读取失败，空结果不代表视频已删除。检查 errors 和 queryAvailable。
+- changes 对比整个电影查询的新增、移除和改名。candidates 用历史入库记录或同名筛选，不能据此唯一关联磁盘路径。结合 type、genre、duration、cloud、asset 和 pid 核对。
+- reverse 先核对回传字节，再比较原名和同步前文件名。relatedRemoved 依据人工观察，不能证明是某个字段造成的。若需验证替代导入接口，需另外评审调用条件并在测试设备实测。

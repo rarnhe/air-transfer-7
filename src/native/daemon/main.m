@@ -4475,8 +4475,12 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
 
 #pragma mark - Daemon Entry Point
 
+#include "MediaProbe.h"
 int main(int argc, char *argv[]) {
     @autoreleasepool {
+        if (argc > 1 && !strcmp(argv[1],"--inspect-media")) {
+            return argc == 3 ? ProbeMedia(atoll(argv[2])) : 2;
+        }
         signal(SIGPIPE, SIG_IGN);
         EnsureBaseDir();
         CleanupStartupMediaDirs();

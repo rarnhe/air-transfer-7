@@ -6,13 +6,13 @@
 
 1. 点击图标，确认监听成功后显示真实端口。再点关闭，角标应消失。测试端口占用、SpringBoard 重启、进程异常退出和 launchd 恢复。活动期间每两秒检查一次进程。
 2. 单个视频按原始字节交给系统，不重封装、不取帧、不增删内嵌标签。文件名作为列表标题，电影分类和扩展名用于路由，详情只提供片长。已有标题、图片或其他标签仍可能由系统显示。不会强制修改「视频」App 的标签栏。
-3. 下载入队后最多等待 120 秒。两次读到同一新增媒体 ID、匹配的标题和时长、可用资源 URL 才确认成功，不要求封面。若超时，请先核对视频 App，避免重复导入。系统回退照片库时按照片处理。
+3. 提交登记后最多等待 120 秒。两次读到同一新增媒体 ID、匹配的标题和时长、可用资源 URL 才确认成功，不要求封面。若超时，请先核对视频 App，避免重复导入。失败时不回退到商店或照片库。
 4. 关闭共享、重启设备和 iTunes 同步后分别复查标题、片长及“相关内容”是否消失。再次启动服务时在 `/var/mobile/Library/AirTransfer7/daemon.log` 查看 Movie audit。用 token 关联原始文件名、persistentID 和当前标题。最近 128 条已确认记录保存在同目录的 `verified-videos.plist`。该记录含个人媒体标题，分享日志前请脱敏。已有视频不会自动改名或补封面。
 
 ### 视频导入与同步核验
 
 - 视频导入使用原始内容 SHA-256 派生的仅用于本地索引的编号，冲突时顺延。相同内容共用编号。不会标记为购买或重新下载。原名、扩展名、别名和摘要保存在运行目录的 `movie-identities.plist`，该映射长期保留，注意文件名隐私。编号不传给商店下载队列。
-- 队列接受后不要立即关闭服务，系统仍需从本机读取文件。若日志只有 Queue 而没有 Enqueued movie，请检查紧随的 StoreServices 错误。若有 Enqueued movie，检查 video_import 的 HTTP 状态和 Verified movie。
+- 实验性本地导入使用 MusicLibrary 私有接口 ML3Track。程序将原片按 UUID 放入 /var/mobile/Media/iTunes_Control/Music/F00，标题保留原名（去扩展名）。路径由程序指定，不建立电脑配对同步关系。请先备份并使用可丢弃的影片。若系统登记后未能关联资源，可能留下孤立条目或文件。请检查 daemon.log 的 ML3 movie 和 Verified movie，再决定是否重试。
 - 在同步前后分别开启一次共享，等 Movie audit 写完后分别保存当次启动的日志段为 before.log 和 after.log，执行 `node script/check-video-sync.ts before.log after.log`。仅有 unchanged 算通过。复查编号缺失和标题变更，不再检查封面。
 
 ## Windows 11 与 iOS 7 局域网双向传输
@@ -152,7 +152,7 @@ AirTransfer7/
 |  - 业务控制面: 单一串行队列 com.local.airtransfer7.queue 托管 JSContext      |
 |  - 媒体入库面: MediaImportSerialQueue 严格 FIFO 异步顺序入库 + 进度查询  |
 |      ├── 单张图片 / 文件夹内图片与视频 -> 照片库                          |
-|      └── 单独上传的视频 (MP4/MOV) -> SSDownloadKindMovie ("feature-movie")|
+|      └── 单独上传的视频 (MP4/MOV) -> MusicLibrary / ML3Track |
 |                                      以“影片/电影”归类进入“视频”App       |
 +------------------------------------+------------------------------------+
                                      | /var/mobile/Media/PhotoData/AirTransfer7IPC
@@ -256,7 +256,7 @@ dpkg -i /var/mobile/com.local.airtransfer7_1.0.0_iphoneos-arm.deb
   - **主页面独立照片文件夹直选**：iOS 7 端通过 `assetsd` 将独立同步相簿内的资产映射至 `/100APPLE/<相簿名>` 虚拟路径，主页面文件夹下拉框自动分区展示「独立照片文件夹」与「磁盘文件夹」，上传完成后即时刷新可见。
   - **沉浸式线框灯箱与居中胶片条**：打开图片默认页面内全屏；点击图片正中呼出/收起浮动上下栏（上栏左侧 `<` 返回、居中 `当前/总数` 计数、右上角统一无边框黑白线框风格的 **信息 / 下载 / 直接删除** 图标；下栏为全宽缩略图胶片条，当前页始终居中且加宽突出）；点击画面左/右侧直接翻到上一张/下一张。
 - **高速分流上传与 iOS 7 媒体库精准落位**：
-  - **上传照片 / 视频**：在 iOS 7 宿主下，无论当前下拉框选中了哪个目录，点击「上传照片 / 视频」单传图片始终写入「照片」App 的相机胶卷（完成后由系统 **「照片」App（`com.apple.mobileslideshow`）** 发出原生图标持久通知，点击直达相机胶卷）；单传视频（`MP4` / `MOV`）始终以 `SSDownloadKindMovie`（`feature-movie`，“影片/电影”）写入 iOS 7「视频」App（不会被「音乐」App 误识别为音乐视频，完成后由系统 **「视频」App（`com.apple.videos`）** 发出原生图标持久通知，点击自动拉起「视频」App 并直接播放对应影片）；只有「上传文件夹」才创建/写入独立同步相簿。Windows 宿主则完全保持按当前选中目录落盘不变。
+  - **上传照片 / 视频**：在 iOS 7 宿主下，无论当前下拉框选中了哪个目录，点击「上传照片 / 视频」单传图片始终写入「照片」App 的相机胶卷（完成后由系统 **「照片」App（`com.apple.mobileslideshow`）** 发出原生图标持久通知，点击直达相机胶卷）；单传视频尝试通过 ML3Track 登记为影片。只有上传文件夹才创建独立同步相簿。Windows 宿主仍按选中目录落盘。
   - **上传文件夹与实时入库进度（支持队列动态追加）**：上传进行中按钮自动切换为 **「追加文件夹」/「追加照片 / 视频」**，可连续点选或拖入多个文件夹依次排队上传；发往 Windows 时原样按当前选中目录还原目录树；发往 iOS 7 时不再拼接当前浏览目录前缀，统一取顶层文件夹名（如 `22`）创建一级**独立同步相簿**（逻辑路径 `/100APPLE/22`，内部图片与视频一并归入且**不混入“相机胶卷”**），网络极速传完后前端自动轮询 `/api/import-status`，实时显示 **「正在写入照片库 X/N」**，全部入库完成后自动刷新主页面文件夹选择器并由系统 **「照片」App** 发出可留存通知中心的「`xxx相簿已上传`」原生通知，点击直达该独立相簿。
 
 ---
@@ -291,7 +291,7 @@ dpkg -i /var/mobile/com.local.airtransfer7_1.0.0_iphoneos-arm.deb
   - 后台守护进程 `airtransfer7d` **严禁链接 `UIKit`**（连缩略图生成都采用纯 `ImageIO` + `CoreGraphics`），并以 `mobile` 普通用户而非 `root` 运行（彻底避免生成 `root` 属主文件锁死用户目录或相册数据库）；启动自动清理 `inbox/` 崩溃残留、`daemon.log` / `photos.log` 统一 2MB 滚动轮转，所有 Socket 事件、GCD 定时器、Darwin 通知回调与 `JSContext` 执行全部收敛到同一个串行队列 `com.local.airtransfer7.queue`，从根源上杜绝了 `JavaScriptCore` 非线程安全导致的随机崩溃。
 - **顺应 iOS 7 系统守护进程所有权边界，而非暴力直写 SQLite**：
   - iOS 7 的 `Photos.sqlite` 由 `assetsd` 独占托管，外部进程直接用 SQLite 改表极易引发 WAL 锁冲突、缓存不一致或触发系统重建数据库。
-  - 本项目将相簿事务精准注入到拥有数据库所有权的 `assetsd` 进程内部（`AirTransferPhotos.dylib`），在 `PLPhotoLibrary` 的主线程事务中创建 `kind = 1550` 同步相簿、将资产设为 `savedAssetType = 0` 并从真实相机胶卷（`savedPhotosAlbum` / `kind = 1000`）双向关系中干净摘除；同理，视频导入通过 `StoreServices` 的 `SSDownloadManager` + `SSDownloadKindMovie`（`feature-movie`）走系统正规入库管道，通知则通过注入 SpringBoard 的 `BBDataProvider`（`AirTransferBulletin.bundle`）走正规 BulletinBoard 管道。这种“让正确的系统进程做正确的事”的设计极大提升了越狱环境下的稳定性。
+  - 本项目将相簿事务精准注入到拥有数据库所有权的 `assetsd` 进程内部（`AirTransferPhotos.dylib`），在 `PLPhotoLibrary` 的主线程事务中创建 `kind = 1550` 同步相簿、将资产设为 `savedAssetType = 0` 并从真实相机胶卷（`savedPhotosAlbum` / `kind = 1000`）双向关系中干净摘除。
 
 ---
 
@@ -317,8 +317,8 @@ dpkg -i /var/mobile/com.local.airtransfer7_1.0.0_iphoneos-arm.deb
 
 ### 5. 零私有头文件的防御式运行时反射与 `dlsym` 常量解析
 - **可直接复用的写法**：`src/native/photos/AirTransferPhotos.m`、`src/native/bulletin/AirTransferBulletinDataProvider.m` 与 `SaveVideoToVideosApp`。
-- **复用价值**：调用 `PhotoLibraryServices`、`StoreServices`、`BulletinBoard` 等私有框架时，无需搜集脆弱的逆向 `.h` 头文件：
-  - 用 `dlopen` 按需加载私有框架，用 `dlsym` 读取 Apple 内部真实的字符串常量符号（例如视频分类常量 `SSDownloadKindMovie` 实际值为 `@"feature-movie"` 而非直觉猜测的 `@"movie"`）；
+- **复用价值**：调用 `PhotoLibraryServices`、`MusicLibrary`、`BulletinBoard` 等私有框架时，无需搜集脆弱的逆向 `.h` 头文件：
+  - 用 dlopen 加载私有框架，用 dlsym 获取 ML3TrackPropertyTitle 等常量。
   - 用 `NSClassFromString` + `NSSelectorFromString` + `respondsToSelector:` 探测方法，在 ARC 下通过 `methodForSelector:` 转显式 C 函数指针调用，既无编译警告，又能在不同小版本系统 API 微调时优雅降级而不崩溃。
 
 ### 6. 跨平台自举式 Theos 构建链与 Node `vm` 原生仿真测试
@@ -366,7 +366,7 @@ dpkg -i /var/mobile/com.local.airtransfer7_1.0.0_iphoneos-arm.deb
 
 ## iOS 7 视频入库只读调查
 
-本次不切换入库机制。现有 StoreServices 路径未直接操作媒体数据库。编译用 SDK 的 MPMediaLibrary.h 中 addItemWithProductID 最低为 iOS 9.3，且参数为商店产品 ID。私有类是否能导入任意本地影片、自动分配普通同步目录，仍需验证。
+以下只读诊断为可选步骤。Purchases 对照需使用旧版导入的样本。
 
 用新版 DEB、已有 USB 安装环境和一部已信任的越狱 iPad。可用 LIBIMOBILEDEVICE_DIR 指向包含 idevice_id.exe 和 iproxy.exe 的目录。命令使用本机 49228 端口、SSH 和 mobile 身份的独立诊断进程。仅在终端输入设备密码。诊断分支在服务初始化前退出，不启动分享，不写媒体库，不执行枚举出的私有方法。
 

@@ -28,15 +28,14 @@ assert(!pack.includes('kTCCServiceMicrophone'));
 assert(daemon.includes('PostStateSync(((uint64_t)getpid() << 16) | (uint16_t)self.boundPort)'));
 assert(tweak.includes('kill(pid, 0)') && tweak.includes('gBadgePort > 0 ? @(gBadgePort) : nil'));
 const movie = daemon.slice(daemon.indexOf('static NSDictionary *SaveVideoToVideosApp'),daemon.indexOf('#pragma mark - Fast File Move'));
-assert(movie.includes('return VerifyMovie(') && movie.includes('rename([filePath UTF8String], [queuedPath UTF8String])'));
+assert(movie.includes('return VerifyMovie(') && movie.includes('moveItemAtPath:filePath toPath:queuedPath'));
 assert(daemon.includes('[before containsObject:pid]') && daemon.includes('AuditMovies();'));
 assert(daemon.includes('movie-identities.plist') && daemon.includes('CC_SHA256_Update'));
 assert(!/AVAssetExportSession|AVAssetImageGenerator|AVMutableMetadataItem|TagQueuedMovie|WriteVideoPoster|MPMediaItemPropertyArtwork/.test(daemon));
-const payload = movie.slice(movie.indexOf('NSDictionary *payload ='),movie.indexOf('IMP initDictImp'));
-assert.deepEqual(Array.from(payload.matchAll(/@"([^"]+)":/g),m=>m[1]),
-  ['URL','kind','metadata','duration','fileExtension','itemName','kind']);
-assert(payload.includes('@"duration": @(durationMs)') && payload.includes('@"itemName": displayTitle'));
-assert(movie.includes('initDictSel, payload)'));
+assert(movie.includes('/iTunes_Control/Music/F00') && movie.includes('newWithDictionary:properties inLibrary:db'));
+assert(movie.includes('MPMediaTypeMovie') && movie.includes('@"TotalTime"') && movie.includes('@"Title": title'));
+assert(movie.includes('MovieMethod(class_getInstanceMethod') && daemon.includes('[pid isEqual:expectedPID]'));
+assert(!/SaveMediaToPhotos|Purchases|sqlite3|StoreServices|AVAssetExportSession/.test(movie));
 assert(!native('photos/AirTransferPhotos.m').includes('Poster probe'));
 const audit=(status:string,id='18446744073709551601') =>
   'Movie audit token=sample.mp4 persistentID='+id+' file=旅行 1.mp4 original=旅行 1 current=旅行 1 status='+status+'\n';

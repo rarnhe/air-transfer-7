@@ -251,10 +251,9 @@ function testClassicJScriptCompilerAndSharedCodecs(): void {
   );
   const daemonSource = fs.readFileSync(path.resolve(process.cwd(), 'src/native/daemon/main.m'), 'utf8');
   assert(
-    daemonSource.includes('SSDownloadKindMovie') &&
-      daemonSource.includes('@"feature-movie"') &&
-      !daemonSource.includes('@"kind": @"music-video"'),
-    'src/native/daemon/main.m must import single videos using SSDownloadKindMovie (feature-movie) instead of music-video'
+    daemonSource.includes('ML3Track') && daemonSource.includes('populateLocationPropertiesWithPath:') &&
+      !/SSDownload|__video_import|SharedMediaDownloadQueue/.test(daemonSource),
+    'Single videos must use MusicLibrary without the purchase queue'
   );
   const photosHelperSource = fs.readFileSync(path.resolve(process.cwd(), 'src/native/photos/AirTransferPhotos.m'), 'utf8');
   assert(

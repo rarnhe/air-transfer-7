@@ -1,4 +1,3 @@
-extern void InstallSharedStreamEntry(void);
 #import <Foundation/Foundation.h>
 #import <CoreData/CoreData.h>
 #include <substrate.h>
@@ -2194,7 +2193,6 @@ static void AirTransferPhotosInit(void) {
     if ([procName isEqualToString:@"MobileSlideShow"] || [bundleId isEqualToString:@"com.apple.mobileslideshow"]) {
         gHelperTag = @"PhotosDeepLink";
         InstallPhotosAppDeepLinkHooks();
-        InstallSharedStreamEntry();
         return;
     }
 

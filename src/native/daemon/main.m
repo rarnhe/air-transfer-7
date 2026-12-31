@@ -1866,32 +1866,6 @@ static void LogTrack(NSString *phase, NSNumber *pid, NSDictionary *row, NSString
                SameMovieFile(row[@"path"], path), fields]);
 }
 
-// Only borrow classification, never a reference movie's identity, location or store flags.
-static void ApplyMovieClass(void *handle, id db, NSMutableDictionary *properties) {
-    NSArray *candidates = MovieItems();
-    for (MPMediaItem *candidate in candidates) {
-        NSNumber *pid = [candidate valueForProperty:MPMediaItemPropertyPersistentID];
-        if (!pid) continue;
-        NSDictionary *row = ReadTrack(handle, db, pid);
-        NSString *path = row[@"path"];
-        if (![[path stringByResolvingSymlinksInPath] hasPrefix:[[@"/var/mobile/Media/iTunes_Control/Music" stringByResolvingSymlinksInPath] stringByAppendingString:@"/"]] ||
-            ![NSFileManager.defaultManager fileExistsAtPath:path] || [row[@"IsMusicVideo"] boolValue] ||
-            ![row[@"MediaType"] isKindOfClass:NSNumber.class] || ![row[@"MediaType"] unsignedLongLongValue]) continue;
-        if ([row[@"Hidden"] boolValue] || [row[@"IsUserDisabled"] boolValue] ||
-            [row[@"IsPendingSync"] boolValue] || ([row[@"MediaType"] unsignedLongLongValue] != MPMediaTypeHomeVideo &&
-            [row[@"MediaType"] unsignedLongLongValue] != MPMediaTypeMovie)) continue;
-        LogTrack(@"reference", pid, row, path);
-        for (NSString *field in @[@"MediaType",@"MediaKind",@"IsVideo",@"IsMusicVideo"]) {
-            id value = row[field];
-            NSString *key = TrackKey(handle, field);
-            if (key && [value isKindOfClass:NSNumber.class]) properties[key] = value;
-        }
-        return;
-    }
-    AppendLog([NSString stringWithFormat:@"ML3 reference unavailable candidates=%lu using Home Video type=%lu",
-               (unsigned long)candidates.count, (unsigned long)MPMediaTypeHomeVideo]);
-}
-
 static void LogNewMedia(NSSet *before, NSNumber *expectedPID, NSString *token) {
     NSArray *all = [[MPMediaQuery new] items];
     NSUInteger added = 0;
@@ -2041,7 +2015,6 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
             if (key && (![field isEqual:@"TotalSize"] || bytes.unsignedLongLongValue))
                 properties[key] = local[field];
         }
-        ApplyMovieClass(handle, db, properties);
         NSError *error = nil;
         if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:&error] ||
             ![fm moveItemAtPath:queuedPath toPath:path error:&error])
@@ -3203,6 +3176,7 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
 
 - (void)stopHttpServer {
     if (self.listenSource) {
+        self.listenFD = -1; // Only the source cancellation handler owns the old descriptor.
         dispatch_source_cancel(self.listenSource);
         self.listenSource = nil;
     } else if (self.listenFD >= 0) {
@@ -4078,14 +4052,10 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
 
     __weak AirTransfer7Daemon *weakSelf = self;
     dispatch_source_set_cancel_handler(lsrc, ^{
-        AirTransfer7Daemon *strong = weakSelf;
-        if (strong && strong.listenFD >= 0) {
-            close(strong.listenFD);
-            strong.listenFD = -1;
-        }
+        close(fd);
     });
     dispatch_source_set_event_handler(lsrc, ^{
-        [weakSelf acceptConnections];
+        if (weakSelf.listenFD == fd) [weakSelf acceptConnections];
     });
     dispatch_resume(lsrc);
 
@@ -4509,12 +4479,9 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
 
 #pragma mark - Daemon Entry Point
 
-#include "MediaProbe.h"
+
 int main(int argc, char *argv[]) {
     @autoreleasepool {
-        if (argc > 1 && !strcmp(argv[1],"--inspect-media")) {
-            return argc == 3 ? ProbeMedia(atoll(argv[2])) : 2;
-        }
         signal(SIGPIPE, SIG_IGN);
         EnsureBaseDir();
         CleanupStartupMediaDirs();

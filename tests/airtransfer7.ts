@@ -17,7 +17,7 @@ for (const value of [app.name, app.displayName, app.version, app.bundleId, app.m
 for (const value of [app.daemonLabel, '/usr/local/bin/' + app.daemonName]) assert(launch.includes(value));
 for (const value of [app.name+'.ipa', app.tweakName+'.dylib', app.daemonLabel+'.plist',
   app.runtimeDir+'/'+app.jsBundleName, app.description, app.bundleId+'_'+app.version]) assert(pack.includes(value), value);
-for (const source of [daemon,tweak,native('main.m')]) {
+for (const source of [daemon,tweak]) {
   assert(source.includes(app.notifyPrefix + '.toggle'));
   assert(source.includes(app.runtimeDir));
 }
@@ -26,7 +26,7 @@ assert(native('tweak/Makefile').includes('ARCHS := '+app.archs));
 assert(read('src/host/ios7.ts').includes("options.title || '"+app.defaultTitle+"'"));
 assert(!pack.includes('kTCCServiceMicrophone'));
 assert(daemon.includes('PostStateSync(((uint64_t)getpid() << 16) | (uint16_t)self.boundPort)'));
-assert(tweak.includes('kill(pid, 0)') && tweak.includes('gBadgePort > 0 ? @(gBadgePort) : nil'));
+assert(tweak.includes('kill(pid, 0)') && tweak.includes('int port = LivePort();'));
 const movie = daemon.slice(daemon.indexOf('static NSDictionary *SaveVideoToVideosApp'),daemon.indexOf('#pragma mark - Fast File Move'));
 assert(movie.includes('return VerifyMovie(') && movie.includes('moveItemAtPath:filePath toPath:queuedPath'));
 assert(daemon.includes('[before containsObject:pid]') && daemon.includes('AuditMovies();'));
@@ -39,12 +39,27 @@ assert(queries.includes('[seen containsObject:pid]') && queries.includes('arrayB
 assert(movie.includes('@"MediaType": @(MPMediaTypeHomeVideo)') && movie.includes('@"TotalTime"') && movie.includes('@"Title": title'));
 assert(movie.includes('MovieMethod(class_getInstanceMethod') && daemon.includes('[pid isEqual:expectedPID]'));
 assert(!/SaveMediaToPhotos|Purchases|sqlite3|StoreServices|AVAssetExportSession/.test(movie));
-const reference = daemon.slice(daemon.indexOf('static void ApplyMovieClass'),daemon.indexOf('static void LogNewMedia'));
-assert(reference.includes('@"MediaType",@"MediaKind",@"IsVideo",@"IsMusicVideo"'));
-assert(!/StoreID|Purchase|PersistentID"\s*,|LocationFileName/.test(reference));
-assert(movie.indexOf('ApplyMovieClass(') >= 0 && movie.indexOf('ApplyMovieClass(') < movie.indexOf('newWithDictionary:properties'));
+assert(!/ApplyMovieClass|MediaProbe.h|--inspect-media|SSDownload|StoreServices/.test(daemon));
+assert(!native('daemon/entitlements.plist').includes('itunesstored.private'));
+const entry = native('photos/SharedStream.m');
+const photos = native('photos/AirTransferPhotos.m');
+const shell = native('main.m');
+const request = app.notifyPrefix + '.photos.request';
+assert(entry.includes('notify_post("' + request + '")') && tweak.includes('notify_register_dispatch("' + request + '"'));
+assert(photos.includes('InstallPhotosAppDeepLinkHooks();\n        InstallSharedStreamEntry();'));
+assert(native('photos/Makefile').includes('SharedStream.m'));
+assert(entry.includes('创建新流') && entry.includes('InSharedTab(touch.view) && IsEntryTile(touch.view)'));
+assert(entry.includes('touch.tapCount == 1') && entry.includes('UITouchPhaseCancelled') && entry.includes('now - last < 0.4'));
+assert(!entry.slice(entry.indexOf('void InstallSharedStreamEntry')).includes('RequestSwitch()'));
+assert(!/notify_post|AudioServicesPlaySystemSound|openURL:/.test(shell));
+assert(!/launchFromLocation|iconTapped|activateApplicationAnimated|generateIconImage|1104|1105/.test(tweak));
+assert(tweak.includes('IsPhotosIcon(icon)') && tweak.includes('isEqualToString:kPhotosSectionID'));
+assert(tweak.includes('label.userInteractionEnabled = NO') && tweak.includes('HandlePhotosRequest();'));
+assert(daemon.includes('dispatch_source_set_cancel_handler(lsrc, ^{\n        close(fd);'));
+assert(daemon.includes('if (weakSelf.listenFD == fd)') && daemon.includes('self.boundPort = 0;'));
+console.log('Photos entry source checks PASS: Shared-only request, silent switch, Photos overlay, listener ownership');
 assert(movie.includes('@"IsPendingSync": @NO') && movie.includes('@"IsInMyLibrary": @YES'));
-assert(!movie.includes('@"MediaKind":') && !reference.includes('MPMediaItemPropertyAssetURL'));
+assert(!movie.includes('@"MediaKind":'));
 assert(movie.includes("class_getInstanceMethod(library, @selector(notifyContentsDidChange)), 'v', 0)"));
 assert(daemon.includes('home=%lu movies=%lu found=%d'));
 assert(movie.includes('notifyLibraryImportDidFinish') && movie.includes('LastTrackPath()'));
@@ -52,7 +67,7 @@ assert(daemon.includes('newWithPersistentID:pid.longLongValue inLibrary:db') && 
 assert(daemon.includes('left.st_dev == right.st_dev && left.st_ino == right.st_ino'));
 assert(daemon.includes('NSArray *all = [[MPMediaQuery new] items]') && daemon.includes('LogNewMedia(before, expectedPID, token)'));
 assert(daemon.includes('!SameMovieFile(row[@"path"], path)) continue;'));
-console.log('ML3 source checks passed: Home Video / Movie, contents notification, reference classification, independent readback, delta, file identity and restart audit');
+console.log('ML3 source checks passed: Home Video / Movie, contents notification, fixed Home Video classification, independent readback, delta, file identity and restart audit');
 assert(!native('photos/AirTransferPhotos.m').includes('Poster probe'));
 const audit=(status:string,id='18446744073709551601') =>
   'Movie audit token=sample.mp4 persistentID='+id+' file=旅行 1.mp4 original=旅行 1 current=旅行 1 status='+status+'\n';

@@ -26,7 +26,6 @@
 
 extern char **environ;
 
-static NSString *const kTransferBundleID = @"com.local.airtransfer7";
 static NSString *const kPhotosSectionID = @"com.apple.mobileslideshow";
 static NSString *const kVideosSectionID = @"com.apple.videos";
 static const char *kNotifyToggle = "com.local.airtransfer7.toggle";
@@ -37,7 +36,6 @@ static const char *kNotifyTweakActive = "com.local.airtransfer7.tweak";
 static const char *kNotifyUploadComplete = "com.local.airtransfer7.notify";
 static const char *kNotifyVideosOpen = "com.local.airtransfer7.videos.open";
 static int gBadgePort = 0;
-static NSString *const kAppBundlePath = @"/Applications/AirTransfer7.app";
 static NSString *const kBaseDirPath = @"/var/mobile/Library/AirTransfer7";
 static NSString *const kStateFilePath = @"/var/mobile/Library/AirTransfer7/.state";
 static NSString *const kNotifyQueueDirPath = @"/var/mobile/Library/AirTransfer7/notify_queue";
@@ -61,14 +59,7 @@ static BOOL gDidInitializeFromDisk = NO;
 static uint64_t gToggleGeneration = 0;
 static CFAbsoluteTime gLastToggleAt = 0;
 
-static UIImage *(*orig_SBApplicationIcon_generateIconImage)(id, SEL, int) = NULL;
-static void (*orig_SBApplicationIcon_launchFromLocation)(id, SEL, int) = NULL;
-static void (*orig_SBApplicationIcon_launchFromLocationContext)(id, SEL, int, id) = NULL;
-static id (*orig_SBApplicationIcon_badgeNumberOrString)(id, SEL) = NULL;
-static void (*orig_SBIconController_iconTapped)(id, SEL, id) = NULL;
-static void (*orig_SBIconController_launchIcon)(id, SEL, id) = NULL;
-static void (*orig_SBUIController_activateApplicationAnimated)(id, SEL, id) = NULL;
-
+static int gPhotosRequestToken = NOTIFY_TOKEN_INVALID;
 static id gBBServer = nil;
 static id gBBLocalStore = nil;
 static id gPhotosDataProvider = nil;
@@ -293,64 +284,26 @@ static BOOL ReadToggleState(void) {
     return ReadDiskState();
 }
 
-static BOOL IsTransferIcon(id icon) {
+static BOOL IsPhotosIcon(id icon) {
     if (!icon) return NO;
     if ([icon respondsToSelector:@selector(applicationBundleID)]) {
         NSString *bid = [icon applicationBundleID];
-        if (bid && [bid isEqualToString:kTransferBundleID]) return YES;
+        if (bid && [bid isEqualToString:kPhotosSectionID]) return YES;
     }
     if ([icon respondsToSelector:@selector(leafIdentifier)]) {
         NSString *leaf = [icon leafIdentifier];
-        if (leaf && [leaf isEqualToString:kTransferBundleID]) return YES;
+        if (leaf && [leaf isEqualToString:kPhotosSectionID]) return YES;
     }
     return NO;
 }
 
-static BOOL IsTransferApplication(id app) {
-    if (!app) return NO;
-    if ([app respondsToSelector:@selector(bundleIdentifier)]) {
-        NSString *bid = [app bundleIdentifier];
-        if (bid && [bid isEqualToString:kTransferBundleID]) return YES;
-    }
-    if ([app respondsToSelector:@selector(displayIdentifier)]) {
-        NSString *did = [app displayIdentifier];
-        if (did && [did isEqualToString:kTransferBundleID]) return YES;
-    }
-    return NO;
-}
-
-static UIImage *LoadMaskedIconImage(BOOL isOn, UIImage *origImg) {
-    NSArray *candidates = isOn
-        ? @[@"icon-on@2x.png", @"icon-on.png", @"Icon-On-76@2x.png", @"Icon-On-76.png"]
-        : @[@"icon-off@2x.png", @"icon-off.png", @"Icon-76@2x.png", @"Icon-76.png"];
-
-    UIImage *customImg = nil;
-    for (NSString *name in candidates) {
-        NSString *fullPath = [kAppBundlePath stringByAppendingPathComponent:name];
-        customImg = [UIImage imageWithContentsOfFile:fullPath];
-        if (customImg) break;
-    }
-
-    if (!customImg) return origImg;
-    if (!origImg || origImg.size.width <= 0 || origImg.size.height <= 0) return customImg;
-
-    UIGraphicsBeginImageContextWithOptions(origImg.size, NO, origImg.scale);
-    CGRect rect = CGRectMake(0, 0, origImg.size.width, origImg.size.height);
-    [customImg drawInRect:rect];
-    [origImg drawInRect:rect blendMode:kCGBlendModeDestinationIn alpha:1.0];
-    UIImage *masked = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
-    return masked ?: customImg;
-}
-
-// iOS 7 may skip badgeNumberOrString entirely when the application has no badge.
 static NSHashTable *portViews;
 static char portLabelKey;
 static void (*originalLayout)(UIView *, SEL);
 static void LayoutPort(UIView *view) {
     UILabel *label = objc_getAssociatedObject(view, &portLabelKey);
     id icon = [(id)view respondsToSelector:@selector(icon)] ? [(id)view icon] : nil;
-    if (!IsTransferIcon(icon)) {
+    if (!IsPhotosIcon(icon)) {
         if (label) {
             [label removeFromSuperview];
             objc_setAssociatedObject(view, &portLabelKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -406,7 +359,7 @@ static void ReloadIconObject(id icon) {
     });
 }
 
-static void ReloadTransferIconFromModel(void) {
+static void ReloadPhotosIconFromModel(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         Class icClass = objc_getClass("SBIconController");
         if (!icClass || ![icClass respondsToSelector:@selector(sharedInstance)]) return;
@@ -417,10 +370,10 @@ static void ReloadTransferIconFromModel(void) {
 
         id icon = nil;
         if ([model respondsToSelector:@selector(expectedIconForDisplayIdentifier:)]) {
-            icon = [model expectedIconForDisplayIdentifier:kTransferBundleID];
+            icon = [model expectedIconForDisplayIdentifier:kPhotosSectionID];
         }
         if (!icon && [model respondsToSelector:@selector(applicationIconForDisplayIdentifier:)]) {
-            icon = [model applicationIconForDisplayIdentifier:kTransferBundleID];
+            icon = [model applicationIconForDisplayIdentifier:kPhotosSectionID];
         }
         if (icon) {
             ReloadIconObject(icon);
@@ -440,10 +393,10 @@ static int LivePort(void) {
 }
 
 static void RefreshPort(void) {
-    int port = ReadToggleState() ? LivePort() : 0;
+    int port = LivePort();
     if (port == gBadgePort) return;
     SetPort(port);
-    ReloadTransferIconFromModel();
+    ReloadPhotosIconFromModel();
 }
 
 static void MonitorDaemon(void) {
@@ -608,7 +561,7 @@ static void WaitForLocalPortAndOpenSafari(uint64_t expectedGeneration) {
     });
 }
 
-static void HandleAirTransferTweak(id icon) {
+static void HandlePhotosRequest(void) {
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (now - gLastToggleAt < 0.25) {
         return;
@@ -620,7 +573,7 @@ static void HandleAirTransferTweak(id icon) {
     uint64_t currentState = ReadToggleState() ? 1 : 0;
     uint64_t nextState = (currentState == 0) ? 1 : 0;
 
-    if (!nextState) SetPort(0);
+
     WriteDiskState(nextState);
     if (gToggleToken != NOTIFY_TOKEN_INVALID) {
         notify_set_state(gToggleToken, nextState);
@@ -628,134 +581,8 @@ static void HandleAirTransferTweak(id icon) {
     notify_post(nextState != 0 ? kNotifyStart : kNotifyStop);
     notify_post(kNotifyToggle);
 
-    AudioServicesPlaySystemSound(nextState != 0 ? 1104 : 1105);
-    if (icon) {
-        ReloadIconObject(icon);
-    } else {
-        ReloadTransferIconFromModel();
-    }
-
     if (nextState == 1) {
         WaitForLocalPortAndOpenSafari(gToggleGeneration);
-    }
-}
-
-static UIImage *hook_SBApplicationIcon_generateIconImage(id self, SEL _cmd, int type) {
-    UIImage *orig = orig_SBApplicationIcon_generateIconImage
-        ? orig_SBApplicationIcon_generateIconImage(self, _cmd, type)
-        : nil;
-    if (!IsTransferIcon(self)) {
-        return orig;
-    }
-    return LoadMaskedIconImage(gBadgePort > 0, orig);
-}
-
-static void hook_SBApplicationIcon_launchFromLocation(id self, SEL _cmd, int location) {
-    if (IsTransferIcon(self)) {
-        HandleAirTransferTweak(self);
-        return;
-    }
-    if (orig_SBApplicationIcon_launchFromLocation) {
-        orig_SBApplicationIcon_launchFromLocation(self, _cmd, location);
-    }
-}
-
-static void hook_SBApplicationIcon_launchFromLocationContext(id self, SEL _cmd, int location, id context) {
-    if (IsTransferIcon(self)) {
-        HandleAirTransferTweak(self);
-        return;
-    }
-    if (orig_SBApplicationIcon_launchFromLocationContext) {
-        orig_SBApplicationIcon_launchFromLocationContext(self, _cmd, location, context);
-    }
-}
-
-static id hook_SBApplicationIcon_badgeNumberOrString(id self, SEL _cmd) {
-    if (IsTransferIcon(self)) {
-        return originalLayout ? nil : (gBadgePort > 0 ? @(gBadgePort) : nil);
-    }
-    return orig_SBApplicationIcon_badgeNumberOrString
-        ? orig_SBApplicationIcon_badgeNumberOrString(self, _cmd)
-        : nil;
-}
-
-static void hook_SBIconController_iconTapped(id self, SEL _cmd, id iconView) {
-    BOOL editing = [self respondsToSelector:@selector(isEditing)] && [self isEditing];
-    if (!editing && iconView && [iconView respondsToSelector:@selector(icon)]) {
-        id icon = [iconView icon];
-        if (IsTransferIcon(icon)) {
-            if ([iconView respondsToSelector:@selector(setHighlighted:)]) {
-                [iconView setHighlighted:NO];
-            }
-            HandleAirTransferTweak(icon);
-            return;
-        }
-    }
-    if (orig_SBIconController_iconTapped) {
-        orig_SBIconController_iconTapped(self, _cmd, iconView);
-    }
-}
-
-static void hook_SBIconController_launchIcon(id self, SEL _cmd, id icon) {
-    if (IsTransferIcon(icon)) {
-        HandleAirTransferTweak(icon);
-        return;
-    }
-    if (orig_SBIconController_launchIcon) {
-        orig_SBIconController_launchIcon(self, _cmd, icon);
-    }
-}
-
-static BOOL IsNotificationCenterVisible(void) {
-    Class ncClass = objc_getClass("SBNotificationCenterController");
-    if (!ncClass) return NO;
-    id ctrl = nil;
-    SEL sharedIfExistsSel = NSSelectorFromString(@"sharedInstanceIfExists");
-    SEL sharedSel = NSSelectorFromString(@"sharedInstance");
-    if ([ncClass respondsToSelector:sharedIfExistsSel]) {
-        ctrl = ((id (*)(id, SEL))[ncClass methodForSelector:sharedIfExistsSel])(ncClass, sharedIfExistsSel);
-    }
-    if (!ctrl && [ncClass respondsToSelector:sharedSel]) {
-        ctrl = ((id (*)(id, SEL))[ncClass methodForSelector:sharedSel])(ncClass, sharedSel);
-    }
-    SEL visibleSel = NSSelectorFromString(@"isVisible");
-    if (ctrl && [ctrl respondsToSelector:visibleSel]) {
-        return ((BOOL (*)(id, SEL))[ctrl methodForSelector:visibleSel])(ctrl, visibleSel);
-    }
-    return NO;
-}
-
-static void DismissNotificationCenterIfVisible(void) {
-    if (!IsNotificationCenterVisible()) return;
-    Class ncClass = objc_getClass("SBNotificationCenterController");
-    if (!ncClass) return;
-    id ctrl = nil;
-    SEL sharedIfExistsSel = NSSelectorFromString(@"sharedInstanceIfExists");
-    SEL sharedSel = NSSelectorFromString(@"sharedInstance");
-    if ([ncClass respondsToSelector:sharedIfExistsSel]) {
-        ctrl = ((id (*)(id, SEL))[ncClass methodForSelector:sharedIfExistsSel])(ncClass, sharedIfExistsSel);
-    }
-    if (!ctrl && [ncClass respondsToSelector:sharedSel]) {
-        ctrl = ((id (*)(id, SEL))[ncClass methodForSelector:sharedSel])(ncClass, sharedSel);
-    }
-    SEL dismissSel = NSSelectorFromString(@"dismissAnimated:");
-    if (ctrl && [ctrl respondsToSelector:dismissSel]) {
-        ((void (*)(id, SEL, BOOL))[ctrl methodForSelector:dismissSel])(ctrl, dismissSel, YES);
-    }
-}
-
-static void hook_SBUIController_activateApplicationAnimated(id self, SEL _cmd, id app) {
-    if (IsTransferApplication(app)) {
-        if (ReadToggleState()) {
-            DismissNotificationCenterIfVisible();
-            OpenLocalhostInSafari();
-            return;
-        }
-        HandleAirTransferTweak(nil);
-        return;
-    }
-    if (orig_SBUIController_activateApplicationAnimated) {
-        orig_SBUIController_activateApplicationAnimated(self, _cmd, app);
     }
 }
 
@@ -1263,12 +1090,12 @@ static void AirTransferTweakInit(void) {
             notify_set_state(gToggleToken, syncVal != 0 ? 1 : 0);
         }
         MonitorDaemon();
-        ReloadTransferIconFromModel();
+        ReloadPhotosIconFromModel();
     });
 
     notify_register_dispatch(kNotifyToggle, &gToggleWatchToken, dispatch_get_main_queue(), ^(int token) {
         (void)token;
-        ReloadTransferIconFromModel();
+        ReloadPhotosIconFromModel();
     });
 
     notify_register_dispatch(kNotifyUploadComplete, &gUploadNotifyWatchToken, dispatch_get_main_queue(), ^(int token) {
@@ -1334,71 +1161,8 @@ static void AirTransferTweakInit(void) {
         portViews = [NSHashTable weakObjectsHashTable];
         MSHookMessageEx(iconViewClass, @selector(layoutSubviews), (IMP)LayoutIcon, (IMP *)&originalLayout);
     }
-    Class iconClass = objc_getClass("SBApplicationIcon");
-    if (iconClass) {
-        if (class_getInstanceMethod(iconClass, @selector(generateIconImage:))) {
-            MSHookMessageEx(
-                iconClass,
-                @selector(generateIconImage:),
-                (IMP)hook_SBApplicationIcon_generateIconImage,
-                (IMP *)&orig_SBApplicationIcon_generateIconImage
-            );
-        }
-        if (class_getInstanceMethod(iconClass, @selector(launchFromLocation:))) {
-            MSHookMessageEx(
-                iconClass,
-                @selector(launchFromLocation:),
-                (IMP)hook_SBApplicationIcon_launchFromLocation,
-                (IMP *)&orig_SBApplicationIcon_launchFromLocation
-            );
-        }
-        if (class_getInstanceMethod(iconClass, @selector(launchFromLocation:context:))) {
-            MSHookMessageEx(
-                iconClass,
-                @selector(launchFromLocation:context:),
-                (IMP)hook_SBApplicationIcon_launchFromLocationContext,
-                (IMP *)&orig_SBApplicationIcon_launchFromLocationContext
-            );
-        }
-        if (class_getInstanceMethod(iconClass, @selector(badgeNumberOrString))) {
-            MSHookMessageEx(
-                iconClass,
-                @selector(badgeNumberOrString),
-                (IMP)hook_SBApplicationIcon_badgeNumberOrString,
-                (IMP *)&orig_SBApplicationIcon_badgeNumberOrString
-            );
-        }
-    }
-
-    Class iconControllerClass = objc_getClass("SBIconController");
-    if (iconControllerClass) {
-        if (class_getInstanceMethod(iconControllerClass, @selector(iconTapped:))) {
-            MSHookMessageEx(
-                iconControllerClass,
-                @selector(iconTapped:),
-                (IMP)hook_SBIconController_iconTapped,
-                (IMP *)&orig_SBIconController_iconTapped
-            );
-        }
-        if (class_getInstanceMethod(iconControllerClass, @selector(_launchIcon:))) {
-            MSHookMessageEx(
-                iconControllerClass,
-                @selector(_launchIcon:),
-                (IMP)hook_SBIconController_launchIcon,
-                (IMP *)&orig_SBIconController_launchIcon
-            );
-        }
-    }
-
-    Class uiControllerClass = objc_getClass("SBUIController");
-    if (uiControllerClass) {
-        if (class_getInstanceMethod(uiControllerClass, @selector(activateApplicationAnimated:))) {
-            MSHookMessageEx(
-                uiControllerClass,
-                @selector(activateApplicationAnimated:),
-                (IMP)hook_SBUIController_activateApplicationAnimated,
-                (IMP *)&orig_SBUIController_activateApplicationAnimated
-            );
-        }
-    }
+    notify_register_dispatch("com.local.airtransfer7.photos.request", &gPhotosRequestToken,
+                             dispatch_get_main_queue(), ^(int token) {
+        HandlePhotosRequest();
+    });
 }

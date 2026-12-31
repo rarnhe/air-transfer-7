@@ -14,19 +14,19 @@
 static NSString *const kPhotosSectionID = @"com.apple.mobileslideshow";
 static NSString *const kVideosSectionID = @"com.apple.videos";
 
-static NSString *const kBaseDirPath = @"/var/mobile/Library/Transfer";
-static NSString *const kNotifyQueueDirPath = @"/var/mobile/Library/Transfer/notify_queue";
-static NSString *const kLegacyNotifyPlistPath = @"/var/mobile/Library/Transfer/.notify.plist";
-static NSString *const kPhotosBulletinsStorePath = @"/var/mobile/Library/Transfer/.bulletins_photos.plist";
-static NSString *const kVideosBulletinsStorePath = @"/var/mobile/Library/Transfer/.bulletins_videos.plist";
-static NSString *const kDaemonLogPath = @"/var/mobile/Library/Transfer/daemon.log";
-static NSString *const kDeepLinkIpcDirPath = @"/var/mobile/Media/PhotoData/TransferIPC";
-static NSString *const kDeepLinkPlistPath = @"/var/mobile/Media/PhotoData/TransferIPC/deeplink.plist";
-static NSString *const kFallbackDeepLinkPlistPath = @"/var/mobile/Library/Transfer/deeplink.plist";
+static NSString *const kBaseDirPath = @"/var/mobile/Library/AirTransfer7";
+static NSString *const kNotifyQueueDirPath = @"/var/mobile/Library/AirTransfer7/notify_queue";
+static NSString *const kLegacyNotifyPlistPath = @"/var/mobile/Library/AirTransfer7/.notify.plist";
+static NSString *const kPhotosBulletinsStorePath = @"/var/mobile/Library/AirTransfer7/.bulletins_photos.plist";
+static NSString *const kVideosBulletinsStorePath = @"/var/mobile/Library/AirTransfer7/.bulletins_videos.plist";
+static NSString *const kDaemonLogPath = @"/var/mobile/Library/AirTransfer7/daemon.log";
+static NSString *const kDeepLinkIpcDirPath = @"/var/mobile/Media/PhotoData/AirTransfer7IPC";
+static NSString *const kDeepLinkPlistPath = @"/var/mobile/Media/PhotoData/AirTransfer7IPC/deeplink.plist";
+static NSString *const kFallbackDeepLinkPlistPath = @"/var/mobile/Library/AirTransfer7/deeplink.plist";
 
-static const char *kNotifyUploadComplete = "com.local.transfer.notify";
-static const char *kNotifyBBPluginActive = "com.local.transfer.bbplugin";
-static const char *kNotifyVideosOpen = "com.local.transfer.videos.open";
+static const char *kNotifyUploadComplete = "com.local.airtransfer7.notify";
+static const char *kNotifyBBPluginActive = "com.local.airtransfer7.bbplugin";
+static const char *kNotifyVideosOpen = "com.local.airtransfer7.videos.open";
 static const NSUInteger kMaxStoredBulletins = 20;
 static const off_t kMaxLogBytes = 2 * 1024 * 1024;
 
@@ -249,10 +249,10 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
     return nil;
 }
 
-@class TransferPhotosBulletinProvider;
-@class TransferVideosBulletinProvider;
+@class AirTransferPhotosBulletinProvider;
+@class AirTransferVideosBulletinProvider;
 
-@interface TransferAppBulletinProvider : NSObject <BBDataProvider>
+@interface AirTransferAppBulletinProvider : NSObject <BBDataProvider>
 @property (nonatomic, copy) NSString *appSectionID;
 @property (nonatomic, copy) NSString *appDisplayName;
 @property (nonatomic, copy) NSString *targetKind;
@@ -263,15 +263,15 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
 - (void)publishRecord:(NSDictionary *)rec;
 @end
 
-@interface TransferPhotosBulletinProvider : TransferAppBulletinProvider
+@interface AirTransferPhotosBulletinProvider : AirTransferAppBulletinProvider
 + (instancetype)sharedProvider;
 @end
 
-@interface TransferVideosBulletinProvider : TransferAppBulletinProvider
+@interface AirTransferVideosBulletinProvider : AirTransferAppBulletinProvider
 + (instancetype)sharedProvider;
 @end
 
-@interface TransferBulletinDispatcher : NSObject
+@interface AirTransferBulletinDispatcher : NSObject
 @property (nonatomic, assign) int notifyWatchToken;
 @property (nonatomic, assign) int activeStateToken;
 + (instancetype)sharedDispatcher;
@@ -279,13 +279,13 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
 - (void)drainIncomingNotifications;
 @end
 
-@implementation TransferBulletinDispatcher
+@implementation AirTransferBulletinDispatcher
 
 + (instancetype)sharedDispatcher {
-    static TransferBulletinDispatcher *inst = nil;
+    static AirTransferBulletinDispatcher *inst = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        inst = [[TransferBulletinDispatcher alloc] init];
+        inst = [[AirTransferBulletinDispatcher alloc] init];
     });
     return inst;
 }
@@ -307,15 +307,15 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
             notify_post(kNotifyBBPluginActive);
         }
 
-        __weak TransferBulletinDispatcher *weakSelf = self;
+        __weak AirTransferBulletinDispatcher *weakSelf = self;
         notify_register_dispatch(kNotifyUploadComplete, &_notifyWatchToken, dispatch_get_main_queue(), ^(int token) {
             (void)token;
-            TransferBulletinDispatcher *strongSelf = weakSelf;
+            AirTransferBulletinDispatcher *strongSelf = weakSelf;
             if (strongSelf) {
                 [strongSelf drainIncomingNotifications];
             }
         });
-        BBPluginLog(@"TransferBulletinDispatcher started (sections=com.apple.mobileslideshow, com.apple.videos)");
+        BBPluginLog(@"AirTransferBulletinDispatcher started (sections=com.apple.mobileslideshow, com.apple.videos)");
     });
 }
 
@@ -329,7 +329,7 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
     BOOL isVideos = [targetApp isEqualToString:@"videos"];
     NSString *defaultTitle = isVideos ? @"视频" : @"照片";
     NSString *title = [payload[@"title"] isKindOfClass:[NSString class]] ? payload[@"title"] : defaultTitle;
-    if (title.length == 0 || [title isEqualToString:@"上传完成"] || [title isEqualToString:@"Transfer"]) {
+    if (title.length == 0 || [title isEqualToString:@"上传完成"] || [title isEqualToString:@"AirTransfer7"]) {
         title = defaultTitle;
     }
     NSString *album = [payload[@"album"] isKindOfClass:[NSString class]] ? payload[@"album"] : @"";
@@ -337,7 +337,7 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
     double ts = [payload[@"ts"] respondsToSelector:@selector(doubleValue)]
         ? [payload[@"ts"] doubleValue]
         : [[NSDate date] timeIntervalSince1970];
-    NSString *uniqueId = [NSString stringWithFormat:@"com.local.transfer.%@.%llu.%u",
+    NSString *uniqueId = [NSString stringWithFormat:@"com.local.airtransfer7.%@.%llu.%u",
                           targetApp,
                           (unsigned long long)(ts * 1000.0),
                           (unsigned)arc4random()];
@@ -353,9 +353,9 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
     };
 
     if (isVideos) {
-        [[TransferVideosBulletinProvider sharedProvider] publishRecord:rec];
+        [[AirTransferVideosBulletinProvider sharedProvider] publishRecord:rec];
     } else {
-        [[TransferPhotosBulletinProvider sharedProvider] publishRecord:rec];
+        [[AirTransferPhotosBulletinProvider sharedProvider] publishRecord:rec];
     }
 }
 
@@ -390,7 +390,7 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
 
 @end
 
-@implementation TransferAppBulletinProvider
+@implementation AirTransferAppBulletinProvider
 
 - (instancetype)initWithSectionID:(NSString *)secID displayName:(NSString *)disp targetKind:(NSString *)target storePath:(NSString *)path {
     self = [super init];
@@ -403,7 +403,7 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
         _recordsLock = [[NSLock alloc] init];
         _records = [[NSMutableArray alloc] init];
         [self loadRecords];
-        [[TransferBulletinDispatcher sharedDispatcher] startIfNeeded];
+        [[AirTransferBulletinDispatcher sharedDispatcher] startIfNeeded];
     }
     return self;
 }
@@ -576,7 +576,7 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
 
     NSString *bid = [rec[@"id"] isKindOfClass:[NSString class]] ? rec[@"id"] : @"";
     if (bid.length == 0) {
-        bid = [NSString stringWithFormat:@"com.local.transfer.%@.%llu.%u",
+        bid = [NSString stringWithFormat:@"com.local.airtransfer7.%@.%llu.%u",
                self.targetKind,
                (unsigned long long)([[NSDate date] timeIntervalSince1970] * 1000.0),
                (unsigned)arc4random()];
@@ -846,13 +846,13 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
 
 @end
 
-@implementation TransferPhotosBulletinProvider
+@implementation AirTransferPhotosBulletinProvider
 
 + (instancetype)sharedProvider {
-    static TransferPhotosBulletinProvider *inst = nil;
+    static AirTransferPhotosBulletinProvider *inst = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        inst = [[TransferPhotosBulletinProvider alloc] initWithSectionID:kPhotosSectionID
+        inst = [[AirTransferPhotosBulletinProvider alloc] initWithSectionID:kPhotosSectionID
                                                              displayName:@"照片"
                                                               targetKind:@"photos"
                                                                storePath:kPhotosBulletinsStorePath];
@@ -861,18 +861,18 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
 }
 
 - (instancetype)init {
-    return [TransferPhotosBulletinProvider sharedProvider];
+    return [AirTransferPhotosBulletinProvider sharedProvider];
 }
 
 @end
 
-@implementation TransferVideosBulletinProvider
+@implementation AirTransferVideosBulletinProvider
 
 + (instancetype)sharedProvider {
-    static TransferVideosBulletinProvider *inst = nil;
+    static AirTransferVideosBulletinProvider *inst = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        inst = [[TransferVideosBulletinProvider alloc] initWithSectionID:kVideosSectionID
+        inst = [[AirTransferVideosBulletinProvider alloc] initWithSectionID:kVideosSectionID
                                                              displayName:@"视频"
                                                               targetKind:@"videos"
                                                                storePath:kVideosBulletinsStorePath];
@@ -881,7 +881,7 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
 }
 
 - (instancetype)init {
-    return [TransferVideosBulletinProvider sharedProvider];
+    return [AirTransferVideosBulletinProvider sharedProvider];
 }
 
 @end

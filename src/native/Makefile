@@ -3,10 +3,10 @@ ARCHS := arm64
 
 include $(THEOS)/makefiles/common.mk
 
-APPLICATION_NAME = Transfer
-Transfer_FILES = main.m
-Transfer_FRAMEWORKS = UIKit Foundation AudioToolbox
-Transfer_CFLAGS = -fobjc-arc -fno-objc-exceptions -fno-exceptions -fno-threadsafe-statics -Wno-expansion-to-defined -Wno-deprecated-declarations
+APPLICATION_NAME = AirTransfer7
+AirTransfer7_FILES = main.m
+AirTransfer7_FRAMEWORKS = UIKit Foundation AudioToolbox
+AirTransfer7_CFLAGS = -fobjc-arc -fno-objc-exceptions -fno-exceptions -fno-threadsafe-statics -Wno-expansion-to-defined -Wno-deprecated-declarations
 
 SUBPROJECTS += daemon tweak bulletin photos
 

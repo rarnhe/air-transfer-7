@@ -25,29 +25,29 @@
 
 extern char **environ;
 
-static NSString *const kTransferBundleID = @"com.local.transfer";
+static NSString *const kTransferBundleID = @"com.local.airtransfer7";
 static NSString *const kPhotosSectionID = @"com.apple.mobileslideshow";
 static NSString *const kVideosSectionID = @"com.apple.videos";
-static const char *kNotifyToggle = "com.local.transfer.toggle";
-static const char *kNotifyStart = "com.local.transfer.start";
-static const char *kNotifyStop = "com.local.transfer.stop";
-static const char *kNotifyStateSync = "com.local.transfer.state";
-static const char *kNotifyTweakActive = "com.local.transfer.tweak";
-static const char *kNotifyUploadComplete = "com.local.transfer.notify";
-static const char *kNotifyVideosOpen = "com.local.transfer.videos.open";
-static NSString *const kLocalhostUrl = @"http://127.0.0.1:8787/";
-static NSString *const kAppBundlePath = @"/Applications/Transfer.app";
-static NSString *const kBaseDirPath = @"/var/mobile/Library/Transfer";
-static NSString *const kStateFilePath = @"/var/mobile/Library/Transfer/.state";
-static NSString *const kNotifyQueueDirPath = @"/var/mobile/Library/Transfer/notify_queue";
-static NSString *const kNotifyPlistPath = @"/var/mobile/Library/Transfer/.notify.plist";
-static NSString *const kDeepLinkIpcDirPath = @"/var/mobile/Media/PhotoData/TransferIPC";
-static NSString *const kDeepLinkPlistPath = @"/var/mobile/Media/PhotoData/TransferIPC/deeplink.plist";
-static NSString *const kFallbackDeepLinkPlistPath = @"/var/mobile/Library/Transfer/deeplink.plist";
-static NSString *const kDaemonLogPath = @"/var/mobile/Library/Transfer/daemon.log";
-static NSString *const kDaemonPidPath = @"/var/mobile/Library/Transfer/daemon.pid";
-static NSString *const kDaemonBinPath = @"/usr/local/bin/transferd";
-static NSString *const kFallbackDaemonBinPath = @"/Applications/Transfer.app/daemon/transferd";
+static const char *kNotifyToggle = "com.local.airtransfer7.toggle";
+static const char *kNotifyStart = "com.local.airtransfer7.start";
+static const char *kNotifyStop = "com.local.airtransfer7.stop";
+static const char *kNotifyStateSync = "com.local.airtransfer7.state";
+static const char *kNotifyTweakActive = "com.local.airtransfer7.tweak";
+static const char *kNotifyUploadComplete = "com.local.airtransfer7.notify";
+static const char *kNotifyVideosOpen = "com.local.airtransfer7.videos.open";
+static int gBadgePort = 0;
+static NSString *const kAppBundlePath = @"/Applications/AirTransfer7.app";
+static NSString *const kBaseDirPath = @"/var/mobile/Library/AirTransfer7";
+static NSString *const kStateFilePath = @"/var/mobile/Library/AirTransfer7/.state";
+static NSString *const kNotifyQueueDirPath = @"/var/mobile/Library/AirTransfer7/notify_queue";
+static NSString *const kNotifyPlistPath = @"/var/mobile/Library/AirTransfer7/.notify.plist";
+static NSString *const kDeepLinkIpcDirPath = @"/var/mobile/Media/PhotoData/AirTransfer7IPC";
+static NSString *const kDeepLinkPlistPath = @"/var/mobile/Media/PhotoData/AirTransfer7IPC/deeplink.plist";
+static NSString *const kFallbackDeepLinkPlistPath = @"/var/mobile/Library/AirTransfer7/deeplink.plist";
+static NSString *const kDaemonLogPath = @"/var/mobile/Library/AirTransfer7/daemon.log";
+static NSString *const kDaemonPidPath = @"/var/mobile/Library/AirTransfer7/daemon.pid";
+static NSString *const kDaemonBinPath = @"/usr/local/bin/airtransfer7d";
+static NSString *const kFallbackDaemonBinPath = @"/Applications/AirTransfer7.app/daemon/airtransfer7d";
 static const off_t kMaxLogBytes = 2 * 1024 * 1024;
 
 static int gToggleToken = NOTIFY_TOKEN_INVALID;
@@ -101,7 +101,7 @@ static void TweakAppendLog(NSString *msg) {
 
 static BOOL IsBulletinPluginActive(void) {
     int tok = NOTIFY_TOKEN_INVALID;
-    if (notify_register_check("com.local.transfer.bbplugin", &tok) != NOTIFY_STATUS_OK) {
+    if (notify_register_check("com.local.airtransfer7.bbplugin", &tok) != NOTIFY_STATUS_OK) {
         return NO;
     }
     uint64_t active = 0;
@@ -345,6 +345,10 @@ static UIImage *LoadMaskedIconImage(BOOL isOn, UIImage *origImg) {
 static void ReloadIconObject(id icon) {
     if (!icon) return;
     dispatch_async(dispatch_get_main_queue(), ^{
+        SEL badgeChanged = NSSelectorFromString(@"noteBadgeDidChange");
+        if ([icon respondsToSelector:badgeChanged]) {
+            ((void (*)(id, SEL))[icon methodForSelector:badgeChanged])(icon, badgeChanged);
+        }
         if ([icon respondsToSelector:@selector(reloadIconImagePurgingImageCache:)]) {
             [icon reloadIconImagePurgingImageCache:YES];
         } else if ([icon respondsToSelector:@selector(reloadIconImage)]) {
@@ -375,7 +379,39 @@ static void ReloadTransferIconFromModel(void) {
     });
 }
 
-static BOOL ProbeLocalPort8787(void) {
+// The daemon publishes PID:port only after listen succeeds. Ignore stale notifyd state.
+static int LivePort(void) {
+    uint64_t value = 0;
+    if (gStateSyncToken == NOTIFY_TOKEN_INVALID ||
+        notify_get_state(gStateSyncToken, &value) != NOTIFY_STATUS_OK) return 0;
+    pid_t pid = (pid_t)(value >> 16);
+    if (pid <= 1 || (kill(pid, 0) != 0 && errno != EPERM)) return 0;
+    NSString *raw = [NSString stringWithContentsOfFile:kDaemonPidPath encoding:NSUTF8StringEncoding error:nil];
+    return raw.intValue == pid ? (int)(value & 0xffff) : 0;
+}
+
+static void RefreshPort(void) {
+    int port = ReadToggleState() ? LivePort() : 0;
+    if (port == gBadgePort) return;
+    gBadgePort = port;
+    ReloadTransferIconFromModel();
+}
+
+static void MonitorDaemon(void) {
+    RefreshPort();
+    if (!gBadgePort) return;
+    static BOOL scheduled = NO;
+    if (scheduled) return;
+    scheduled = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        scheduled = NO;
+        MonitorDaemon();
+    });
+}
+
+static BOOL ProbeLocalPort(void) {
+    int port = LivePort();
+    if (!port) return NO;
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return NO;
 
@@ -387,7 +423,7 @@ static BOOL ProbeLocalPort8787(void) {
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
-    addr.sin_port = htons(8787);
+    addr.sin_port = htons(port);
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 
     int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
@@ -425,7 +461,7 @@ static BOOL IsDaemonProcessAlive(void) {
 }
 
 static void EnsureDaemonRunning(void) {
-    if (ProbeLocalPort8787() || IsDaemonProcessAlive()) {
+    if (ProbeLocalPort() || IsDaemonProcessAlive()) {
         return;
     }
 
@@ -468,7 +504,9 @@ static void OpenLocalhostViaWorkspaceFallback(NSURL *url) {
 }
 
 static void OpenLocalhostInSafari(void) {
-    NSURL *url = [NSURL URLWithString:kLocalhostUrl];
+    RefreshPort();
+    if (!gBadgePort) return;
+    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"http://127.0.0.1:%d/", gBadgePort]];
     UIApplication *app = [UIApplication sharedApplication];
     if ([app respondsToSelector:@selector(applicationOpenURL:publicURLsOnly:)]) {
         [app applicationOpenURL:url publicURLsOnly:NO];
@@ -488,7 +526,7 @@ static void WaitForLocalPortAndOpenSafari(uint64_t expectedGeneration) {
             if (gToggleGeneration != expectedGeneration || !ReadToggleState()) {
                 return;
             }
-            if (ProbeLocalPort8787()) {
+            if (ProbeLocalPort()) {
                 ready = YES;
                 break;
             }
@@ -513,15 +551,15 @@ static void WaitForLocalPortAndOpenSafari(uint64_t expectedGeneration) {
                     return;
                 }
                 UIApplication *app = [UIApplication sharedApplication];
-                if ([app respondsToSelector:@selector(isShowingHomescreen)] && [app isShowingHomescreen]) {
-                    OpenLocalhostViaWorkspaceFallback([NSURL URLWithString:kLocalhostUrl]);
+                if (gBadgePort && [app respondsToSelector:@selector(isShowingHomescreen)] && [app isShowingHomescreen]) {
+                    OpenLocalhostViaWorkspaceFallback([NSURL URLWithString:[NSString stringWithFormat:@"http://127.0.0.1:%d/", gBadgePort]]);
                 }
             });
         });
     });
 }
 
-static void HandleTransferToggle(id icon) {
+static void HandleAirTransferTweak(id icon) {
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (now - gLastToggleAt < 0.25) {
         return;
@@ -533,6 +571,7 @@ static void HandleTransferToggle(id icon) {
     uint64_t currentState = ReadToggleState() ? 1 : 0;
     uint64_t nextState = (currentState == 0) ? 1 : 0;
 
+    if (!nextState) gBadgePort = 0;
     WriteDiskState(nextState);
     if (gToggleToken != NOTIFY_TOKEN_INVALID) {
         notify_set_state(gToggleToken, nextState);
@@ -559,12 +598,12 @@ static UIImage *hook_SBApplicationIcon_generateIconImage(id self, SEL _cmd, int 
     if (!IsTransferIcon(self)) {
         return orig;
     }
-    return LoadMaskedIconImage(ReadToggleState(), orig);
+    return LoadMaskedIconImage(gBadgePort > 0, orig);
 }
 
 static void hook_SBApplicationIcon_launchFromLocation(id self, SEL _cmd, int location) {
     if (IsTransferIcon(self)) {
-        HandleTransferToggle(self);
+        HandleAirTransferTweak(self);
         return;
     }
     if (orig_SBApplicationIcon_launchFromLocation) {
@@ -574,7 +613,7 @@ static void hook_SBApplicationIcon_launchFromLocation(id self, SEL _cmd, int loc
 
 static void hook_SBApplicationIcon_launchFromLocationContext(id self, SEL _cmd, int location, id context) {
     if (IsTransferIcon(self)) {
-        HandleTransferToggle(self);
+        HandleAirTransferTweak(self);
         return;
     }
     if (orig_SBApplicationIcon_launchFromLocationContext) {
@@ -584,7 +623,7 @@ static void hook_SBApplicationIcon_launchFromLocationContext(id self, SEL _cmd, 
 
 static id hook_SBApplicationIcon_badgeNumberOrString(id self, SEL _cmd) {
     if (IsTransferIcon(self)) {
-        return nil;
+        return gBadgePort > 0 ? @(gBadgePort) : nil;
     }
     return orig_SBApplicationIcon_badgeNumberOrString
         ? orig_SBApplicationIcon_badgeNumberOrString(self, _cmd)
@@ -599,7 +638,7 @@ static void hook_SBIconController_iconTapped(id self, SEL _cmd, id iconView) {
             if ([iconView respondsToSelector:@selector(setHighlighted:)]) {
                 [iconView setHighlighted:NO];
             }
-            HandleTransferToggle(icon);
+            HandleAirTransferTweak(icon);
             return;
         }
     }
@@ -610,7 +649,7 @@ static void hook_SBIconController_iconTapped(id self, SEL _cmd, id iconView) {
 
 static void hook_SBIconController_launchIcon(id self, SEL _cmd, id icon) {
     if (IsTransferIcon(icon)) {
-        HandleTransferToggle(icon);
+        HandleAirTransferTweak(icon);
         return;
     }
     if (orig_SBIconController_launchIcon) {
@@ -663,7 +702,7 @@ static void hook_SBUIController_activateApplicationAnimated(id self, SEL _cmd, i
             OpenLocalhostInSafari();
             return;
         }
-        HandleTransferToggle(nil);
+        HandleAirTransferTweak(nil);
         return;
     }
     if (orig_SBUIController_activateApplicationAnimated) {
@@ -862,22 +901,22 @@ static void EnsureBulletinDataProviderRegistered(void) {
         return;
     }
 
-    NSString *bundlePath = @"/System/Library/BulletinBoardPlugins/TransferBulletin.bundle";
+    NSString *bundlePath = @"/System/Library/BulletinBoardPlugins/AirTransferBulletin.bundle";
     NSBundle *bundle = [NSBundle bundleWithPath:bundlePath];
     if (!bundle) {
-        TweakAppendLog(@"TransferBulletin.bundle not found on disk");
+        TweakAppendLog(@"AirTransferBulletin.bundle not found on disk");
         return;
     }
     NSError *loadErr = nil;
     if (![bundle isLoaded] && ![bundle loadAndReturnError:&loadErr]) {
-        TweakAppendLog([NSString stringWithFormat:@"Failed to load TransferBulletin.bundle: %@",
+        TweakAppendLog([NSString stringWithFormat:@"Failed to load AirTransferBulletin.bundle: %@",
                         loadErr.localizedDescription ?: @"unknown"]);
         return;
     }
 
     if (!gDidRegisterPhotosProvider) {
         gDidRegisterPhotosProvider = YES;
-        Class photosClass = objc_getClass("TransferPhotosBulletinProvider");
+        Class photosClass = objc_getClass("AirTransferPhotosBulletinProvider");
         if (photosClass) {
             SEL sharedSel = NSSelectorFromString(@"sharedProvider");
             if ([photosClass respondsToSelector:sharedSel]) {
@@ -886,16 +925,16 @@ static void EnsureBulletinDataProviderRegistered(void) {
                 gPhotosDataProvider = [[photosClass alloc] init];
             }
             if (gPhotosDataProvider && !IsBulletinPluginActive()) {
-                RegisterSingleBulletinProvider(gPhotosDataProvider, @"TransferPhotosBulletinProvider (com.apple.mobileslideshow)");
+                RegisterSingleBulletinProvider(gPhotosDataProvider, @"AirTransferPhotosBulletinProvider (com.apple.mobileslideshow)");
             } else if (gPhotosDataProvider) {
-                RegisterSingleBulletinProvider(gPhotosDataProvider, @"TransferPhotosBulletinProvider (com.apple.mobileslideshow)");
+                RegisterSingleBulletinProvider(gPhotosDataProvider, @"AirTransferPhotosBulletinProvider (com.apple.mobileslideshow)");
             }
         }
     }
 
     if (!gDidRegisterVideosProvider) {
         gDidRegisterVideosProvider = YES;
-        Class videosClass = objc_getClass("TransferVideosBulletinProvider");
+        Class videosClass = objc_getClass("AirTransferVideosBulletinProvider");
         if (videosClass) {
             SEL sharedSel = NSSelectorFromString(@"sharedProvider");
             if ([videosClass respondsToSelector:sharedSel]) {
@@ -904,7 +943,7 @@ static void EnsureBulletinDataProviderRegistered(void) {
                 gVideosDataProvider = [[videosClass alloc] init];
             }
             if (gVideosDataProvider) {
-                RegisterSingleBulletinProvider(gVideosDataProvider, @"TransferVideosBulletinProvider (com.apple.videos)");
+                RegisterSingleBulletinProvider(gVideosDataProvider, @"AirTransferVideosBulletinProvider (com.apple.videos)");
             }
         }
     }
@@ -959,7 +998,7 @@ static void PresentSystemUploadNotification(NSString *target, NSString *title, N
     BOOL isVideos = [resolvedTarget isEqualToString:@"videos"];
     NSString *targetSectionID = isVideos ? kVideosSectionID : kPhotosSectionID;
     NSString *defaultTitle = isVideos ? @"视频" : @"照片";
-    NSString *safeTitle = (title && title.length > 0 && ![title isEqualToString:@"上传完成"] && ![title isEqualToString:@"Transfer"])
+    NSString *safeTitle = (title && title.length > 0 && ![title isEqualToString:@"上传完成"] && ![title isEqualToString:@"AirTransfer7"])
         ? title
         : defaultTitle;
 
@@ -989,7 +1028,7 @@ static void PresentSystemUploadNotification(NSString *target, NSString *title, N
             SEL setSoundSel = NSSelectorFromString(@"setSound:");
 
             NSDate *now = [NSDate date];
-            NSString *uniqueId = [NSString stringWithFormat:@"com.local.transfer.%@.%llu.%u",
+            NSString *uniqueId = [NSString stringWithFormat:@"com.local.airtransfer7.%@.%llu.%u",
                                   resolvedTarget,
                                   (unsigned long long)([now timeIntervalSince1970] * 1000.0),
                                   (unsigned)arc4random()];
@@ -1155,7 +1194,7 @@ static void DrainFallbackNotificationPayloads(void) {
 }
 
 __attribute__((constructor))
-static void TransferToggleInit(void) {
+static void AirTransferTweakInit(void) {
     NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
     if (!bundleId || ![bundleId isEqualToString:@"com.apple.springboard"]) {
         return;
@@ -1167,12 +1206,14 @@ static void TransferToggleInit(void) {
     notify_register_check(kNotifyToggle, &gToggleToken);
     notify_register_check(kNotifyStateSync, &gStateSyncToken);
 
+    dispatch_async(dispatch_get_main_queue(), ^{ MonitorDaemon(); });
     notify_register_dispatch(kNotifyStateSync, &gStateWatchToken, dispatch_get_main_queue(), ^(int token) {
         uint64_t syncVal = 0;
         if (notify_get_state(token, &syncVal) == NOTIFY_STATUS_OK && gToggleToken != NOTIFY_TOKEN_INVALID) {
             gDidInitializeFromDisk = YES;
             notify_set_state(gToggleToken, syncVal != 0 ? 1 : 0);
         }
+        MonitorDaemon();
         ReloadTransferIconFromModel();
     });
 
@@ -1183,7 +1224,7 @@ static void TransferToggleInit(void) {
 
     notify_register_dispatch(kNotifyUploadComplete, &gUploadNotifyWatchToken, dispatch_get_main_queue(), ^(int token) {
         (void)token;
-        // Let TransferBulletin.bundle exclusively consume notify_queue when active
+        // Let AirTransferBulletin.bundle exclusively consume notify_queue when active
         if (IsBulletinPluginActive()) {
             return;
         }

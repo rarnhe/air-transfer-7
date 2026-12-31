@@ -5,9 +5,9 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh_CN</string>
 	<key>CFBundleDisplayName</key>
-	<string>Transfer</string>
+	<string>AirTransfer7</string>
 	<key>CFBundleExecutable</key>
-	<string>Transfer</string>
+	<string>AirTransfer7</string>
 	<key>CFBundleIconFiles</key>
 	<array>
 		<string>Icon-76.png</string>
@@ -45,15 +45,15 @@
 		</dict>
 	</dict>
 	<key>CFBundleIdentifier</key>
-	<string>com.local.transfer</string>
+	<string>com.local.airtransfer7</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Transfer</string>
+	<string>AirTransfer7</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0</string>
+	<string>1.0.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>LSRequiresIPhoneOS</key>

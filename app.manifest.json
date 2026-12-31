@@ -1,0 +1,20 @@
+{
+  "name": "AirTransfer7",
+  "displayName": "AirTransfer7",
+  "version": "1.0.0",
+  "description": "Headless iOS 7 Picture & Video Transfer",
+  "bundleId": "com.local.airtransfer7",
+  "daemonName": "airtransfer7d",
+  "daemonLabel": "com.airtransfer7.daemon",
+  "tweakName": "AirTransferTweak",
+  "notifyPrefix": "com.local.airtransfer7",
+  "runtimeDir": "/var/mobile/Library/AirTransfer7",
+  "defaultTitle": "AirTransfer7",
+  "minIosVersion": "7.0",
+  "sdkVersion": "11.4",
+  "archs": "arm64",
+  "jsBundleName": "bundle.js",
+  "tccServices": [
+    "kTCCServiceMicrophone"
+  ]
+}

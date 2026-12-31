@@ -10,18 +10,18 @@
 #include <unistd.h>
 #include <string.h>
 
-static NSString *const kIpcDirPath = @"/var/mobile/Media/PhotoData/TransferIPC";
-static NSString *const kReqPlistPath = @"/var/mobile/Media/PhotoData/TransferIPC/req.plist";
-static NSString *const kRespPlistPath = @"/var/mobile/Media/PhotoData/TransferIPC/resp.plist";
-static NSString *const kDeepLinkPlistPath = @"/var/mobile/Media/PhotoData/TransferIPC/deeplink.plist";
-static NSString *const kFallbackDeepLinkPlistPath = @"/var/mobile/Library/Transfer/deeplink.plist";
-static NSString *const kHelperLogPath = @"/var/mobile/Media/PhotoData/TransferIPC/photos.log";
+static NSString *const kIpcDirPath = @"/var/mobile/Media/PhotoData/AirTransfer7IPC";
+static NSString *const kReqPlistPath = @"/var/mobile/Media/PhotoData/AirTransfer7IPC/req.plist";
+static NSString *const kRespPlistPath = @"/var/mobile/Media/PhotoData/AirTransfer7IPC/resp.plist";
+static NSString *const kDeepLinkPlistPath = @"/var/mobile/Media/PhotoData/AirTransfer7IPC/deeplink.plist";
+static NSString *const kFallbackDeepLinkPlistPath = @"/var/mobile/Library/AirTransfer7/deeplink.plist";
+static NSString *const kHelperLogPath = @"/var/mobile/Media/PhotoData/AirTransfer7IPC/photos.log";
 static const off_t kMaxHelperLogBytes = 2 * 1024 * 1024;
 
-static const char *kNotifyPhotosActive = "com.local.transfer.photos.active";
-static const char *kNotifyPhotosReq = "com.local.transfer.photos.req";
-static const char *kNotifyPhotosResp = "com.local.transfer.photos.resp";
-static const char *kNotifyVideosOpen = "com.local.transfer.videos.open";
+static const char *kNotifyPhotosActive = "com.local.airtransfer7.photos.active";
+static const char *kNotifyPhotosReq = "com.local.airtransfer7.photos.req";
+static const char *kNotifyPhotosResp = "com.local.airtransfer7.photos.resp";
+static const char *kNotifyVideosOpen = "com.local.airtransfer7.videos.open";
 
 static int gPhotosActiveToken = NOTIFY_TOKEN_INVALID;
 static int gPhotosReqWatchToken = NOTIFY_TOKEN_INVALID;
@@ -2166,7 +2166,7 @@ static void InstallVideosAppDeepLinkHooks(void) {
 }
 
 __attribute__((constructor))
-static void TransferPhotosInit(void) {
+static void AirTransferPhotosInit(void) {
     NSString *procName = [[NSProcessInfo processInfo] processName] ?: @"";
     NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
 
@@ -2178,7 +2178,7 @@ static void TransferPhotosInit(void) {
             notify_post(kNotifyPhotosActive);
         }
 
-        gPhotosIpcQueue = dispatch_queue_create("com.local.transfer.photos.ipc", DISPATCH_QUEUE_SERIAL);
+        gPhotosIpcQueue = dispatch_queue_create("com.local.airtransfer7.photos.ipc", DISPATCH_QUEUE_SERIAL);
         notify_register_dispatch(kNotifyPhotosReq, &gPhotosReqWatchToken, gPhotosIpcQueue, ^(int token) {
             (void)token;
             @autoreleasepool {
@@ -2186,7 +2186,7 @@ static void TransferPhotosInit(void) {
             }
         });
 
-        PhotosHelperLog(@"Loaded inside assetsd (sandbox IPC ready at /var/mobile/Media/PhotoData/TransferIPC)");
+        PhotosHelperLog(@"Loaded inside assetsd (sandbox IPC ready at /var/mobile/Media/PhotoData/AirTransfer7IPC)");
         return;
     }
 

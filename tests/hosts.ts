@@ -15,8 +15,8 @@ function extractEmbeddedPayload(code: string, varName: string): Buffer {
 }
 
 function testIos7VmSandbox(sampleDir: string): void {
-  const bundlePath = path.resolve(process.cwd(), 'dist/transfer_ios7.js');
-  assert(fs.existsSync(bundlePath), 'Missing dist/transfer_ios7.js');
+  const bundlePath = path.resolve(process.cwd(), 'dist/bundle.js');
+  assert(fs.existsSync(bundlePath), 'Missing dist/bundle.js');
   const code = fs.readFileSync(bundlePath, 'utf8');
 
   // Strict ES5 syntax check & exact embedded index.html byte verification
@@ -101,9 +101,9 @@ function testIos7VmSandbox(sampleDir: string): void {
   });
 
   vm.runInContext(code, ctx);
-  assert(ctx.TransferHost && typeof ctx.TransferHost.start === 'function');
+  assert(ctx.AirTransfer7Host && typeof ctx.AirTransfer7Host.start === 'function');
 
-  const status = ctx.TransferHost.start({ isUserToggle: true, rootDir: sampleDir, port: 8787 });
+  const status = ctx.AirTransfer7Host.start({ isUserToggle: true, rootDir: sampleDir, port: 8787 });
   assert.equal(status.running, true);
   assert.equal(status.url, 'http://192.168.1.42:8787/');
   assert.equal(openedUrl, 'http://192.168.1.42:8787/');
@@ -195,20 +195,20 @@ function testIos7VmSandbox(sampleDir: string): void {
     assert.equal(delResp.status, 200);
   }
 
-  ctx.TransferHost.stop();
+  ctx.AirTransfer7Host.stop();
   assert.equal(stoppedCount, 1);
 
   openedUrl = '';
   userToggle = false;
-  ctx.TransferHost.start({ isUserToggle: false, rootDir: sampleDir, port: 8787 });
+  ctx.AirTransfer7Host.start({ isUserToggle: false, rootDir: sampleDir, port: 8787 });
   assert.equal(openedUrl, '');
-  ctx.TransferHost.stop();
+  ctx.AirTransfer7Host.stop();
   assert(logs.length > 0);
   console.log('iOS 7 JSC ES5 single-file bundle OK: embedded index.html + lifecycle + Read/Write');
 }
 
 function testIos7MediaLibraryRouting(sampleDir: string): void {
-  const bundlePath = path.resolve(process.cwd(), 'dist/transfer_ios7.js');
+  const bundlePath = path.resolve(process.cwd(), 'dist/bundle.js');
   const code = fs.readFileSync(bundlePath, 'utf8');
   const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ios7-media-base-'));
   try {
@@ -305,7 +305,7 @@ function testIos7MediaLibraryRouting(sampleDir: string): void {
     });
 
     vm.runInContext(code, ctx);
-    ctx.TransferHost.start({ isUserToggle: false, rootDir: sampleDir, port: 8787 });
+    ctx.AirTransfer7Host.start({ isUserToggle: false, rootDir: sampleDir, port: 8787 });
     assert(httpHandler !== null);
 
     // 1. Standalone image uploaded in 2 chunks -> staged in inbox, imported ONCE on final=1, cleaned up
@@ -625,7 +625,7 @@ function testIos7MediaLibraryRouting(sampleDir: string): void {
     });
     assert.equal(delMissing.status, 500);
 
-    ctx.TransferHost.stop();
+    ctx.AirTransfer7Host.stop();
 
     // 9. Zero-Base64 streaming upload via bodyFilePath + __ios7MoveFile + __ios7EnqueueMediaImport (strict FIFO order)
     let streamHandler: ((req: any) => any) | null = null;
@@ -679,7 +679,7 @@ function testIos7MediaLibraryRouting(sampleDir: string): void {
       }
     });
     vm.runInContext(code, streamCtx);
-    streamCtx.TransferHost.start({ isUserToggle: false, rootDir: sampleDir, port: 8787 });
+    streamCtx.AirTransfer7Host.start({ isUserToggle: false, rootDir: sampleDir, port: 8787 });
     for (const [name, marker] of [['IMG_001.JPG', 'AAA'], ['IMG_002.JPG', 'BBB'], ['IMG_001.JPG', 'CCC']] as const) {
       const tmpIn = path.join(baseDir, `stream-${Math.random().toString(16).slice(2)}.part`);
       fs.writeFileSync(tmpIn, Buffer.from(marker));
@@ -709,7 +709,7 @@ function testIos7MediaLibraryRouting(sampleDir: string): void {
       queuedImports.map(q => q.bytes.toString()),
       ['AAA', 'BBB', 'CCC']
     );
-    streamCtx.TransferHost.stop();
+    streamCtx.AirTransfer7Host.stop();
 
     console.log('iOS 7 media routing OK: inbox staging, Photos+albums, Videos.app, fallback, plain file, mkdir->album, synced album list/delete, system notify, zero-Base64 FIFO queue');
   } finally {

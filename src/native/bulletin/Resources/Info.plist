@@ -5,13 +5,13 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh_CN</string>
 	<key>CFBundleExecutable</key>
-	<string>TransferBulletin</string>
+	<string>AirTransferBulletin</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.local.transfer.bulletin</string>
+	<string>com.local.airtransfer7.bulletin</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>TransferBulletin</string>
+	<string>AirTransferBulletin</string>
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
@@ -19,6 +19,6 @@
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>NSPrincipalClass</key>
-	<string>TransferPhotosBulletinProvider</string>
+	<string>AirTransferPhotosBulletinProvider</string>
 </dict>
 </plist>

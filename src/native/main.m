@@ -16,10 +16,10 @@
 
 extern char **environ;
 
-static NSString *const kBaseDirPath = @"/var/mobile/Library/Transfer";
-static NSString *const kStateFilePath = @"/var/mobile/Library/Transfer/.state";
-static NSString *const kDaemonPidPath = @"/var/mobile/Library/Transfer/daemon.pid";
-static NSString *const kDaemonBinPath = @"/usr/local/bin/transferd";
+static NSString *const kBaseDirPath = @"/var/mobile/Library/AirTransfer7";
+static NSString *const kStateFilePath = @"/var/mobile/Library/AirTransfer7/.state";
+static NSString *const kDaemonPidPath = @"/var/mobile/Library/AirTransfer7/daemon.pid";
+static NSString *const kDaemonBinPath = @"/usr/local/bin/airtransfer7d";
 
 static BOOL ReadDiskState(void) {
     NSString *raw = [NSString stringWithContentsOfFile:kStateFilePath encoding:NSUTF8StringEncoding error:nil];
@@ -90,7 +90,7 @@ static void EnsureDaemonRunning(void) {
         return;
     }
 
-    NSString *bundledBin = [[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:@"daemon/transferd"];
+    NSString *bundledBin = [[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:@"daemon/airtransfer7d"];
     const char *candidates[2] = {
         [kDaemonBinPath UTF8String],
         [bundledBin UTF8String]
@@ -119,16 +119,16 @@ static void SuspendAndExit(UIApplication *application, double delaySec) {
     });
 }
 
-@interface TransferAppDelegate : UIResponder <UIApplicationDelegate>
+@interface AirTransfer7AppDelegate : UIResponder <UIApplicationDelegate>
 @property (nonatomic, strong) UIWindow *window;
 @end
 
-@implementation TransferAppDelegate
+@implementation AirTransfer7AppDelegate
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     int token = 0;
     uint64_t currentState = ReadDiskState() ? 1 : 0;
-    uint32_t regStatus = notify_register_check("com.local.transfer.toggle", &token);
+    uint32_t regStatus = notify_register_check("com.local.airtransfer7.toggle", &token);
     if (regStatus == NOTIFY_STATUS_OK) {
         uint64_t nState = 0;
         if (notify_get_state(token, &nState) == NOTIFY_STATUS_OK && nState != 0) {
@@ -141,8 +141,8 @@ static void SuspendAndExit(UIApplication *application, double delaySec) {
     if (regStatus == NOTIFY_STATUS_OK) {
         notify_set_state(token, nextState);
     }
-    notify_post(nextState != 0 ? "com.local.transfer.start" : "com.local.transfer.stop");
-    notify_post("com.local.transfer.toggle");
+    notify_post(nextState != 0 ? "com.local.airtransfer7.start" : "com.local.airtransfer7.stop");
+    notify_post("com.local.airtransfer7.toggle");
 
     application.applicationIconBadgeNumber = 0;
     AudioServicesPlaySystemSound(nextState != 0 ? 1104 : 1105);
@@ -177,6 +177,6 @@ static void SuspendAndExit(UIApplication *application, double delaySec) {
 
 int main(int argc, char *argv[]) {
     @autoreleasepool {
-        return UIApplicationMain(argc, argv, nil, NSStringFromClass([TransferAppDelegate class]));
+        return UIApplicationMain(argc, argv, nil, NSStringFromClass([AirTransfer7AppDelegate class]));
     }
 }

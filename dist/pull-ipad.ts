@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join, posix } from 'node:path';
 
-const source = process.argv[2] ?? '/var/mobile/Media/PhotoData/TransferIPC/*.log';
+const source = process.argv[2] ?? '/var/mobile/Media/PhotoData/AirTransfer7IPC/*.log';
 const dir = posix.dirname(source);
 const mask = posix.basename(source);
 if (!source.startsWith('/') || source.endsWith('/') || /[*?]/.test(dir) ||

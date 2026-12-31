@@ -6,8 +6,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 const dir = import.meta.dirname;
 const tools = join(process.env.LOCALAPPDATA!, 'Programs', 'libimobiledevice.1.2.1-r1122-win-x64');
 const exe = (name: string) => join(tools, name + '.exe');
-const ipa = join(dir, 'Transfer.ipa');
-const deb = join(dir, 'com.local.transfer_1.0.0_iphoneos-arm.deb');
+const ipa = join(dir, 'AirTransfer7.ipa');
+const deb = join(dir, 'com.local.airtransfer7_1.0.0_iphoneos-arm.deb');
 
 function output(file: string, args: string[]) {
   const r = spawnSync(file, args, { encoding: 'utf8' });
@@ -19,7 +19,7 @@ function output(file: string, args: string[]) {
 async function main() {
   const mode = process.argv[2] ?? 'both';
   if (mode === '--help') {
-    console.log(`& "${process.execPath}" ".\\install-ipa-deb.ts" [both|ipa|deb]\n默认通过 USB 先安装 Transfer.ipa，再安装 DEB 并检查后台服务。`);
+    console.log(`& "${process.execPath}" ".\\install-ipa-deb.ts" [both|ipa|deb]\n默认通过 USB 先安装 AirTransfer7.ipa，再安装 DEB 并检查后台服务。`);
     return;
   }
   if (!['both', 'ipa', 'deb'].includes(mode)) throw new Error('模式必须为 both、ipa 或 deb');
@@ -31,7 +31,7 @@ async function main() {
   if (devices.length !== 1) throw new Error('请通过 USB 只连接一台已信任此电脑的 iPad');
   const [id] = devices;
   if (mode !== 'deb') {
-    console.log('正在通过 USB 安装 Transfer.ipa…');
+    console.log('正在通过 USB 安装 AirTransfer7.ipa…');
     const log = output(exe('ideviceinstaller'), ['-u', id, '-i', ipa]);
     console.log(log);
     if (!/Install:\s*Complete/i.test(log)) throw new Error('未收到 IPA 安装完成确认');
@@ -52,8 +52,8 @@ async function main() {
     const remote = [
       'set -e', 'umask 077', 'pkg=$(mktemp /tmp/transfer.XXXXXX)',
       'trap \'rm -f "$pkg"\' EXIT', 'cat > "$pkg"', 'dpkg -i "$pkg"',
-      'dpkg-query -W -f=\'\${Status}\\n\' com.local.transfer | grep -Fx "install ok installed"',
-      'launchctl list | grep -F com.local.transferd'
+      'dpkg-query -W -f=\'\${Status}\\n\' com.local.airtransfer7 | grep -Fx "install ok installed"',
+      'launchctl list | grep -F com.airtransfer7.daemon'
     ].join('; ');
     const fd = openSync(deb, 'r');
     try {

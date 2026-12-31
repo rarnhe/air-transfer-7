@@ -1,3 +1,4 @@
+#import <MediaPlayer/MediaPlayer.h>
 #import <Foundation/Foundation.h>
 #import <JavaScriptCore/JavaScriptCore.h>
 #import <AssetsLibrary/AssetsLibrary.h>
@@ -37,9 +38,9 @@ static const char kEmbeddedInfoPlist[] =
     "<plist version=\"1.0\">\n"
     "<dict>\n"
     "  <key>CFBundleIdentifier</key>\n"
-    "  <string>com.local.transferd</string>\n"
+    "  <string>com.airtransfer7.daemon</string>\n"
     "  <key>CFBundleName</key>\n"
-    "  <string>transferd</string>\n"
+    "  <string>airtransfer7d</string>\n"
     "  <key>CFBundleVersion</key>\n"
     "  <string>1.0.0</string>\n"
     "</dict>\n"
@@ -55,7 +56,7 @@ static NSString *BaseDir(void) {
     if (env && env[0] != '\0') {
         return [NSString stringWithUTF8String:env];
     }
-    return @"/var/mobile/Library/Transfer";
+    return @"/var/mobile/Library/AirTransfer7";
 }
 
 static NSString *InboxDir(void) {
@@ -123,11 +124,11 @@ static void WriteDaemonPid(void) {
 }
 
 static NSString *MainScriptPath(void) {
-    NSString *primary = [BaseDir() stringByAppendingPathComponent:@"main.js"];
+    NSString *primary = [BaseDir() stringByAppendingPathComponent:@"bundle.js"];
     if ([[NSFileManager defaultManager] fileExistsAtPath:primary]) {
         return primary;
     }
-    NSString *fallback = @"/Applications/Transfer.app/daemon/main.js";
+    NSString *fallback = @"/Applications/AirTransfer7.app/daemon/bundle.js";
     if ([[NSFileManager defaultManager] fileExistsAtPath:fallback]) {
         return fallback;
     }
@@ -380,7 +381,7 @@ static void AcquirePowerAssertion(void) {
     JscIOPMAssertionID newID = 0;
     JscIOReturn kr = gCreateAssertionFn(CFSTR("NoIdleSleepAssertion"),
                                         kJscIOPMAssertionLevelOn,
-                                        CFSTR("com.local.transferd.keepalive"),
+                                        CFSTR("com.airtransfer7.daemon.keepalive"),
                                         &newID);
     if (kr == 0 && newID != 0) {
         gAssertionID = newID;
@@ -481,17 +482,17 @@ static int gStateSyncToken = NOTIFY_TOKEN_INVALID;
 
 static void PostStateSync(uint64_t state) {
     if (gStateSyncToken == NOTIFY_TOKEN_INVALID) {
-        notify_register_check("com.local.transfer.state", &gStateSyncToken);
+        notify_register_check("com.local.airtransfer7.state", &gStateSyncToken);
     }
     if (gStateSyncToken != NOTIFY_TOKEN_INVALID) {
-        notify_set_state(gStateSyncToken, state != 0 ? 1 : 0);
+        notify_set_state(gStateSyncToken, state);
     }
-    notify_post("com.local.transfer.state");
+    notify_post("com.local.airtransfer7.state");
 }
 
 static BOOL IsSpringBoardTweakActive(void) {
     int tok = NOTIFY_TOKEN_INVALID;
-    if (notify_register_check("com.local.transfer.tweak", &tok) != NOTIFY_STATUS_OK) {
+    if (notify_register_check("com.local.airtransfer7.tweak", &tok) != NOTIFY_STATUS_OK) {
         return NO;
     }
     uint64_t active = 0;
@@ -502,7 +503,7 @@ static BOOL IsSpringBoardTweakActive(void) {
 
 static BOOL IsBulletinPluginActive(void) {
     int tok = NOTIFY_TOKEN_INVALID;
-    if (notify_register_check("com.local.transfer.bbplugin", &tok) != NOTIFY_STATUS_OK) {
+    if (notify_register_check("com.local.airtransfer7.bbplugin", &tok) != NOTIFY_STATUS_OK) {
         return NO;
     }
     uint64_t active = 0;
@@ -511,13 +512,13 @@ static BOOL IsBulletinPluginActive(void) {
     return (st == NOTIFY_STATUS_OK && active != 0);
 }
 
-static NSString *const kPhotosIpcDirPath = @"/var/mobile/Media/PhotoData/TransferIPC";
-static NSString *const kPhotosReqPlistPath = @"/var/mobile/Media/PhotoData/TransferIPC/req.plist";
-static NSString *const kPhotosRespPlistPath = @"/var/mobile/Media/PhotoData/TransferIPC/resp.plist";
+static NSString *const kPhotosIpcDirPath = @"/var/mobile/Media/PhotoData/AirTransfer7IPC";
+static NSString *const kPhotosReqPlistPath = @"/var/mobile/Media/PhotoData/AirTransfer7IPC/req.plist";
+static NSString *const kPhotosRespPlistPath = @"/var/mobile/Media/PhotoData/AirTransfer7IPC/resp.plist";
 
 static BOOL IsPhotosHelperActive(void) {
     int tok = NOTIFY_TOKEN_INVALID;
-    if (notify_register_check("com.local.transfer.photos.active", &tok) != NOTIFY_STATUS_OK) {
+    if (notify_register_check("com.local.airtransfer7.photos.active", &tok) != NOTIFY_STATUS_OK) {
         return NO;
     }
     uint64_t active = 0;
@@ -553,9 +554,9 @@ static NSDictionary *InvokePhotosHelperSync(NSDictionary *reqPayload, NSTimeInte
     mutableReq[@"id"] = reqId;
 
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-    dispatch_queue_t waitQ = dispatch_queue_create("com.local.transfer.photos.wait", DISPATCH_QUEUE_SERIAL);
+    dispatch_queue_t waitQ = dispatch_queue_create("com.local.airtransfer7.photos.wait", DISPATCH_QUEUE_SERIAL);
     int respToken = NOTIFY_TOKEN_INVALID;
-    notify_register_dispatch("com.local.transfer.photos.resp", &respToken, waitQ, ^(int token) {
+    notify_register_dispatch("com.local.airtransfer7.photos.resp", &respToken, waitQ, ^(int token) {
         (void)token;
         dispatch_semaphore_signal(sem);
     });
@@ -563,9 +564,9 @@ static NSDictionary *InvokePhotosHelperSync(NSDictionary *reqPayload, NSTimeInte
     if (![mutableReq writeToFile:kPhotosReqPlistPath atomically:YES]) {
         if (respToken != NOTIFY_TOKEN_INVALID) notify_cancel(respToken);
         dispatch_semaphore_signal(lock);
-        return @{@"ok": @NO, @"error": @"Failed to write PhotoData/TransferIPC/req.plist"};
+        return @{@"ok": @NO, @"error": @"Failed to write PhotoData/AirTransfer7IPC/req.plist"};
     }
-    notify_post("com.local.transfer.photos.req");
+    notify_post("com.local.airtransfer7.photos.req");
 
     NSDictionary *matchedResp = nil;
     CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + (timeoutSec > 0 ? timeoutSec : 15.0);
@@ -775,7 +776,7 @@ static ALAssetsGroup *FindEditableAlbumByNameSync(MediaImportWorker *worker, NSS
 
     if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) != 0) {
         if (outError) {
-            *outError = [NSError errorWithDomain:@"com.local.transferd.media" code:-1 userInfo:@{NSLocalizedDescriptionKey: @"Timed out enumerating Photos albums"}];
+            *outError = [NSError errorWithDomain:@"com.airtransfer7.daemon.media" code:-1 userInfo:@{NSLocalizedDescriptionKey: @"Timed out enumerating Photos albums"}];
         }
         return nil;
     }
@@ -813,7 +814,7 @@ static ALAssetsGroup *EnsureEditableAlbumSync(MediaImportWorker *worker, NSStrin
 
     if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) != 0) {
         if (outError) {
-            *outError = [NSError errorWithDomain:@"com.local.transferd.media" code:-2 userInfo:@{NSLocalizedDescriptionKey: @"Timed out creating Photos album"}];
+            *outError = [NSError errorWithDomain:@"com.airtransfer7.daemon.media" code:-2 userInfo:@{NSLocalizedDescriptionKey: @"Timed out creating Photos album"}];
         }
         return nil;
     }
@@ -1606,7 +1607,7 @@ static NSDictionary *SaveMediaToPhotosAppSync(NSString *filePath, NSString *albu
 
         long timedOut = dispatch_semaphore_wait(writeSem, dispatch_time(DISPATCH_TIME_NOW, 25 * NSEC_PER_SEC));
         if (timedOut != 0) {
-            writeErr = [NSError errorWithDomain:@"com.local.transferd.media" code:-3 userInfo:@{NSLocalizedDescriptionKey: @"Timed out writing to Photos library"}];
+            writeErr = [NSError errorWithDomain:@"com.airtransfer7.daemon.media" code:-3 userInfo:@{NSLocalizedDescriptionKey: @"Timed out writing to Photos library"}];
             break;
         }
         if (assetUrl && !err) {
@@ -1718,6 +1719,131 @@ static id SharedMediaDownloadQueue(Class queueClass, SEL kindsSel, SEL initKinds
     return gPersistentDownloadQueue;
 }
 
+// Called on the import FIFO, never on the HTTP/JSC queue that serves these URLs.
+static BOOL WriteVideoPoster(AVURLAsset *asset, NSString *path) {
+    AVAssetImageGenerator *gen = [[AVAssetImageGenerator alloc] initWithAsset:asset];
+    gen.appliesPreferredTrackTransform = YES;
+    gen.maximumSize = CGSizeMake(640, 640);
+    gen.requestedTimeToleranceBefore = kCMTimeZero;
+    gen.requestedTimeToleranceAfter = kCMTimeZero;
+    CMTime actual = kCMTimeInvalid;
+    CGImageRef image = [gen copyCGImageAtTime:kCMTimeZero actualTime:&actual error:nil];
+    if (!image) {
+        gen.requestedTimeToleranceAfter = kCMTimePositiveInfinity;
+        image = [gen copyCGImageAtTime:kCMTimeZero actualTime:&actual error:nil];
+    }
+    if (!image) return NO;
+    NSMutableData *jpeg = [NSMutableData data];
+    CGImageDestinationRef dst = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)jpeg,
+                                                                 CFSTR("public.jpeg"), 1, NULL);
+    BOOL saved = NO;
+    if (dst) {
+        CGImageDestinationAddImage(dst, image, (__bridge CFDictionaryRef)@{
+            (__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @0.85
+        });
+        saved = CGImageDestinationFinalize(dst) && [jpeg writeToFile:path atomically:YES];
+        CFRelease(dst);
+    }
+    AppendLog([NSString stringWithFormat:@"Video poster %@ %zux%zu time=%.3f saved=%d",
+               path.lastPathComponent, CGImageGetWidth(image), CGImageGetHeight(image), CMTimeGetSeconds(actual), saved]);
+    CGImageRelease(image);
+    return saved;
+}
+
+static NSArray *MovieItems(void) {
+    MPMediaQuery *query = [[MPMediaQuery alloc] init];
+    [query addFilterPredicate:[MPMediaPropertyPredicate predicateWithValue:@(MPMediaTypeMovie)
+                                                              forProperty:MPMediaItemPropertyMediaType]];
+    return query.items;
+}
+
+static NSSet *ExistingMovieIDs(void) {
+    NSArray *movies = MovieItems();
+    if (!movies) return nil;
+    NSMutableSet *ids = [NSMutableSet set];
+    for (MPMediaItem *item in movies) {
+        NSNumber *pid = [item valueForProperty:MPMediaItemPropertyPersistentID];
+        if (pid) [ids addObject:pid];
+    }
+    return ids;
+}
+
+// Keep a bounded diagnostic history so a later iTunes sync can be compared by ID.
+// Only accessed on the media FIFO. No automatic title rewrites.
+static NSString *ReceiptPath(void) {
+    return [BaseDir() stringByAppendingPathComponent:@"verified-videos.plist"];
+}
+
+static void RecordMovie(NSNumber *pid, NSString *title, NSString *token) {
+    NSMutableArray *items = [NSMutableArray arrayWithContentsOfFile:ReceiptPath()] ?: [NSMutableArray array];
+    [items addObject:@{@"id": pid.stringValue, @"title": title, @"token": token}];
+    while (items.count > 128) [items removeObjectAtIndex:0];
+    if (![items writeToFile:ReceiptPath() atomically:YES]) AppendLog(@"Cannot save video diagnostic history");
+}
+
+static void AuditMovies(void) {
+    NSArray *records = [NSArray arrayWithContentsOfFile:ReceiptPath()];
+    if (!records.count) return;
+    NSMutableDictionary *movies = [NSMutableDictionary dictionary];
+    for (MPMediaItem *item in MovieItems()) {
+        NSNumber *pid = [item valueForProperty:MPMediaItemPropertyPersistentID];
+        if (pid) movies[pid.stringValue] = item;
+    }
+    for (NSDictionary *record in records) {
+        MPMediaItem *item = movies[record[@"id"]];
+        NSString *name = [item valueForProperty:MPMediaItemPropertyTitle];
+        MPMediaItemArtwork *art = [item valueForProperty:MPMediaItemPropertyArtwork];
+        BOOL readable = art && [art imageWithSize:CGSizeMake(80, 80)] != nil;
+        AppendLog([NSString stringWithFormat:@"Movie audit token=%@ persistentID=%@ original=%@ current=%@ artwork=%d",
+                   record[@"token"], record[@"id"], record[@"title"], name ?: @"<unavailable>", readable]);
+    }
+}
+
+// Confirm two fresh library reads for the same new ID. Do not retry the download
+// on a timeout: the store may still be finishing it asynchronously.
+static NSDictionary *VerifyMovie(NSSet *before, NSString *title, NSString *token, double seconds) {
+    if (!before) return @{@"ok": @NO, @"error": @"视频已排队，无法读取导入前的媒体库，请在视频 App 核对"};
+    NSTimeInterval end = [NSProcessInfo processInfo].systemUptime + 120;
+    NSNumber *previous = nil;
+    NSMutableSet *logged = [NSMutableSet set];
+    do {
+        @autoreleasepool {
+            [NSThread sleepForTimeInterval:1.0];
+            NSNumber *match = nil;
+            for (MPMediaItem *item in MovieItems()) {
+                NSNumber *pid = [item valueForProperty:MPMediaItemPropertyPersistentID];
+                if (!pid.unsignedLongLongValue || [before containsObject:pid]) continue;
+                NSString *name = [item valueForProperty:MPMediaItemPropertyTitle];
+                NSURL *url = [item valueForProperty:MPMediaItemPropertyAssetURL];
+                double duration = [[item valueForProperty:MPMediaItemPropertyPlaybackDuration] doubleValue];
+                if (![logged containsObject:pid]) {
+                    [logged addObject:pid];
+                    AppendLog([NSString stringWithFormat:@"Video candidate token=%@ persistentID=%@ title=%@ duration=%.3f",
+                               token, pid, name, duration]);
+                }
+                if (![name isEqualToString:title] || !url || !isfinite(duration) || duration <= 0 ||
+                    (seconds > 0 && fabs(duration - seconds) > 1.0)) continue;
+                MPMediaItemArtwork *art = [item valueForProperty:MPMediaItemPropertyArtwork];
+                CGSize size = art.bounds.size;
+                if (!art || size.width <= 0 || size.height <= 0) continue;
+                CGFloat scale = MIN(1.0, 160.0 / MAX(size.width, size.height));
+                if (![art imageWithSize:CGSizeMake(size.width * scale, size.height * scale)]) continue;
+                if (match) return @{@"ok": @NO, @"error": @"出现多个同名新视频，无法确认入库记录"};
+                match = pid;
+            }
+            if (match && [previous isEqual:match]) {
+                AppendLog([NSString stringWithFormat:@"Verified movie token=%@ persistentID=%@ title=%@ artwork=readable",
+                           token, match, title]);
+                RecordMovie(match, title, token);
+                return @{@"ok": @YES, @"target": @"videos", @"token": token, @"persistentID": match};
+            }
+            previous = match;
+        }
+    } while ([NSProcessInfo processInfo].systemUptime < end);
+    AppendLog([NSString stringWithFormat:@"Video verification timed out token=%@ title=%@", token, title]);
+    return @{@"ok": @NO, @"error": @"视频已排队，未确认新视频、标题或封面，请在视频 App 核对后再重试"};
+}
+
 static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName, NSString *albumName, int boundPort) {
     if (!filePath || filePath.length == 0 || boundPort <= 0) {
         return SaveMediaToPhotosAppSync(filePath, albumName, YES);
@@ -1789,15 +1915,24 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
         int itemId = (int)((arc4random() % 100000000) + 1);
         NSString *localUrl = [NSString stringWithFormat:@"http://127.0.0.1:%d/__video_import/%@", boundPort, token];
 
+        NSString *artPath = [queuedPath stringByAppendingString:@".jpg"];
+        if (!WriteVideoPoster(avAsset, artPath)) {
+            AppendLog([NSString stringWithFormat:@"Poster generation failed token=%@", token]);
+            return @{@"ok": @NO, @"error": @"无法生成视频第一帧封面，未加入下载队列"};
+        }
+        NSString *artURL = [localUrl stringByAppendingString:@".jpg"];
+        NSSet *before = ExistingMovieIDs();
+        AppendLog([NSString stringWithFormat:@"Before movie import token=%@ title=%@ itemId=%d existingMovies=%lu",
+                   token, displayTitle, itemId, (unsigned long)before.count]);
         NSDictionary *payload = @{
             @"purchaseDate": now,
             @"is-purchased-redownload": @YES,
             @"URL": localUrl,
             @"kind": movieKind,
-            @"artworkURL": @"",
+            @"artworkURL": artURL,
             @"artwork-urls": @{
                 @"default": @{
-                    @"url": @""
+                    @"url": artURL
                 },
                 @"image-type": @"download-queue-item"
             },
@@ -1809,7 +1944,7 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
                 @"duration": @(durationMs),
                 @"explicit": @0,
                 @"fileExtension": ext,
-                @"genre": @"Movies",
+                @"genre": @"",
                 @"itemId": @(itemId),
                 @"itemName": displayTitle,
                 @"kind": movieKind,
@@ -1838,7 +1973,7 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
             BOOL ok = addDlFn(dlQueue, addDlSel, downl);
             if (ok) {
                 AppendLog([NSString stringWithFormat:@"Enqueued movie (%@) '%@' into Videos.app (%@)", movieKind, fileName, localUrl]);
-                return @{@"ok": @YES, @"target": @"videos", @"token": token};
+                return VerifyMovie(before, displayTitle, token, durSec);
             }
             AppendLog([NSString stringWithFormat:@"SSDownloadQueue addDownload: returned NO for '%@' (kind=%@); falling back to Photos app", fileName, movieKind]);
         } else {
@@ -1937,7 +2072,7 @@ static dispatch_queue_t MediaImportSerialQueue(void) {
     static dispatch_queue_t q = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        q = dispatch_queue_create("com.local.transfer.media.import.fifo", DISPATCH_QUEUE_SERIAL);
+        q = dispatch_queue_create("com.local.airtransfer7.media.import.fifo", DISPATCH_QUEUE_SERIAL);
     });
     return q;
 }
@@ -1959,9 +2094,16 @@ static long long gMediaBatchDone = 0;
 static long long gMediaBatchFailed = 0;
 static NSString *gMediaLastError = nil;
 
-static NSDictionary *MediaImportStatusSnapshot(void) {
+// One browser batch can span idle gaps in the FIFO. Keep recent results separate.
+static NSMutableDictionary *gBatches;
+static NSDictionary *MediaImportStatusSnapshot(NSString *key) {
     NSLock *lock = MediaImportStateLock();
     [lock lock];
+    if (key.length) {
+        NSDictionary *batch = [gBatches[key] copy];
+        [lock unlock];
+        return batch ?: @{@"ok": @NO, @"error": @"Import status unavailable"};
+    }
     NSDictionary *snap = @{
         @"ok": @YES,
         @"pending": @(gMediaPendingCount),
@@ -1976,7 +2118,7 @@ static NSDictionary *MediaImportStatusSnapshot(void) {
     return snap;
 }
 
-static NSDictionary *EnqueueMediaImportAsync(NSString *stagedPath, NSString *fileName, NSString *albumName, NSString *routeKind, int boundPort) {
+static NSDictionary *EnqueueMediaImportAsync(NSString *stagedPath, NSString *fileName, NSString *albumName, NSString *routeKind, int boundPort, NSString *key) {
     if (!stagedPath || stagedPath.length == 0) {
         return @{@"ok": @NO, @"error": @"Missing staged file path"};
     }
@@ -1995,6 +2137,24 @@ static NSDictionary *EnqueueMediaImportAsync(NSString *stagedPath, NSString *fil
     }
     gMediaPendingCount++;
     gMediaBatchTotal++;
+    NSMutableDictionary *batch = nil;
+    if (key.length && key.length <= 64) {
+        if (!gBatches) gBatches = [NSMutableDictionary dictionary];
+        batch = gBatches[key];
+        if (!batch) {
+            if (gBatches.count >= 128) {
+                NSString *oldest = [gBatches keysSortedByValueUsingComparator:^NSComparisonResult(id a, id b) {
+                    return [a[@"stamp"] compare:b[@"stamp"]];
+                }].firstObject;
+                [gBatches removeObjectForKey:oldest];
+            }
+            batch = [@{@"ok": @YES, @"batchDone": @0, @"batchFailed": @0, @"videos": @0} mutableCopy];
+            gBatches[key] = batch;
+        }
+        batch[@"stamp"] = @([NSProcessInfo processInfo].systemUptime);
+        batch[@"batchTotal"] = @([batch[@"batchTotal"] integerValue] + 1);
+        batch[@"pending"] = @([batch[@"pending"] integerValue] + 1);
+    }
     [lock unlock];
 
     NSString *pathCopy = [stagedPath copy];
@@ -2028,6 +2188,13 @@ static NSDictionary *EnqueueMediaImportAsync(NSString *stagedPath, NSString *fil
                 gMediaFailedCount++;
                 gMediaBatchFailed++;
                 gMediaLastError = errText ?: @"Media import failed";
+            }
+            if (batch) {
+                batch[@"pending"] = @([batch[@"pending"] integerValue] - 1);
+                NSString *counter = ok ? @"batchDone" : @"batchFailed";
+                batch[counter] = @([batch[counter] integerValue] + 1);
+                if (ok && [res[@"target"] isEqual:@"videos"]) batch[@"videos"] = @([batch[@"videos"] integerValue] + 1);
+                if (!ok) batch[@"lastError"] = gMediaLastError;
             }
             [stLock unlock];
         }
@@ -2128,7 +2295,7 @@ static BOOL TriggerSystemUploadNotification(NSString *target, NSString *title, N
         NSString *queuedPath = [queueDir stringByAppendingPathComponent:fileName];
         if ([payload writeToFile:queuedPath atomically:YES] ||
             [payload writeToFile:NotifyPlistPath() atomically:YES]) {
-            notify_post("com.local.transfer.notify");
+            notify_post("com.local.airtransfer7.notify");
             return YES;
         }
         AppendLog(@"Failed to enqueue notification plist; falling back to CFUserNotificationDisplayNotice");
@@ -2185,7 +2352,7 @@ static NSArray *ListLocalPhotosAlbumsSync(NSError **outError) {
 
     if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) != 0) {
         if (outError) {
-            *outError = [NSError errorWithDomain:@"com.local.transferd.media" code:-10 userInfo:@{NSLocalizedDescriptionKey: @"Timed out listing Photos albums"}];
+            *outError = [NSError errorWithDomain:@"com.airtransfer7.daemon.media" code:-10 userInfo:@{NSLocalizedDescriptionKey: @"Timed out listing Photos albums"}];
         }
         return nil;
     }
@@ -2297,7 +2464,7 @@ static int ConnectTcpHostPort(NSString *host, int port) {
 - (instancetype)init {
     self = [super init];
     if (self) {
-        _pushQueue = dispatch_queue_create("com.local.transfer.push", DISPATCH_QUEUE_SERIAL);
+        _pushQueue = dispatch_queue_create("com.local.airtransfer7.push", DISPATCH_QUEUE_SERIAL);
         _stateLock = [[NSLock alloc] init];
         _albumName = @"";
         _currentName = @"";
@@ -2648,10 +2815,10 @@ static int ConnectTcpHostPort(NSString *host, int port) {
 
 #pragma mark - HTTP Connection & Server
 
-@class TransferDaemon;
+@class AirTransfer7Daemon;
 
 @interface HTTPConnection : NSObject
-@property (nonatomic, weak) TransferDaemon *daemon;
+@property (nonatomic, weak) AirTransfer7Daemon *daemon;
 @property (nonatomic, assign) int clientFD;
 @property (nonatomic, copy) NSString *remoteAddress;
 @property (nonatomic, strong) dispatch_source_t readSource;
@@ -2691,7 +2858,7 @@ static int ConnectTcpHostPort(NSString *host, int port) {
 - (void)closeConnection;
 @end
 
-@interface TransferDaemon : NSObject
+@interface AirTransfer7Daemon : NSObject
 @property (nonatomic, assign) dispatch_queue_t queue;
 @property (nonatomic, assign) int notifyToken;
 @property (nonatomic, assign) BOOL running;
@@ -2702,6 +2869,7 @@ static int ConnectTcpHostPort(NSString *host, int port) {
 
 @property (nonatomic, assign) int listenFD;
 @property (nonatomic, assign) int boundPort;
+@property (nonatomic, copy) NSString *uploadBatch;
 @property (nonatomic, strong) dispatch_source_t listenSource;
 @property (nonatomic, strong) JSValue *httpHandler;
 @property (nonatomic, strong) NSMutableSet *activeConnections;
@@ -2919,7 +3087,7 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
     return YES;
 }
 
-@implementation TransferDaemon
+@implementation AirTransfer7Daemon
 
 - (instancetype)initWithQueue:(dispatch_queue_t)queue {
     self = [super init];
@@ -2976,7 +3144,7 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
     conn.readSource = rsrc;
     conn.activeSources++;
 
-    __weak TransferDaemon *weakSelf = self;
+    __weak AirTransfer7Daemon *weakSelf = self;
     __weak HTTPConnection *weakConn = conn;
     dispatch_source_set_cancel_handler(rsrc, ^{
         HTTPConnection *c = weakConn;
@@ -3028,7 +3196,7 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
     }
 
     if (conn.rxBuffer.length > 0 && !conn.closed) {
-        __weak TransferDaemon *weakSelf = self;
+        __weak AirTransfer7Daemon *weakSelf = self;
         __weak HTTPConnection *weakConn = conn;
         dispatch_async(self.queue, ^{
             HTTPConnection *c = weakConn;
@@ -3061,7 +3229,7 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
         conn.readSource = nil;
     }
 
-    __weak TransferDaemon *weakSelf = self;
+    __weak AirTransfer7Daemon *weakSelf = self;
     __weak HTTPConnection *weakConn = conn;
     dispatch_source_set_cancel_handler(wsrc, ^{
         HTTPConnection *c = weakConn;
@@ -3133,7 +3301,7 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
                 }
             }
 
-            TransferDaemon *strongSelf = weakSelf;
+            AirTransfer7Daemon *strongSelf = weakSelf;
             if (strongSelf && strongSelf.running && c.keepAlive && c.requestCount < 100 && !c.closed) {
                 [strongSelf recycleKeepAliveConnection:c];
             } else {
@@ -3211,7 +3379,7 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
     }
 
     if ([conn.path isEqualToString:@"/api/import-status"]) {
-        [self sendJsonResponse:conn status:200 object:MediaImportStatusSnapshot() cors:NO];
+        [self sendJsonResponse:conn status:200 object:MediaImportStatusSnapshot(ParseQueryParam(conn.query, @"batch")) cors:NO];
         return;
     }
 
@@ -3219,7 +3387,7 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
         [conn.path isEqualToString:@"/api/push-album"] ||
         [conn.path isEqualToString:@"/api/push-status"] ||
         [conn.path isEqualToString:@"/api/push-cancel"]) {
-        if (conn.remoteAddress && ![conn.remoteAddress isEqualToString:@"127.0.0.1"]) {
+        if (![conn.remoteAddress isEqualToString:@"127.0.0.1"]) {
             [self sendJsonResponse:conn status:403 object:@{@"ok": @NO, @"error": @"Loopback only"} cors:NO];
             return;
         }
@@ -3312,7 +3480,7 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
             [self sendSimpleResponse:conn status:405 body:@"Method Not Allowed" extraHeaders:nil];
             return;
         }
-        if (conn.remoteAddress && ![conn.remoteAddress isEqualToString:@"127.0.0.1"]) {
+        if (![conn.remoteAddress isEqualToString:@"127.0.0.1"]) {
             [self sendSimpleResponse:conn status:403 body:@"Forbidden" extraHeaders:nil];
             return;
         }
@@ -3355,7 +3523,7 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
             return;
         }
 
-        NSString *vMime = MimeTypeForVideoExtension([token pathExtension]);
+        NSString *vMime = [token hasSuffix:@".jpg"] ? @"image/jpeg" : MimeTypeForVideoExtension([token pathExtension]);
         NSString *vEtag = [NSString stringWithFormat:@"\"%@-%lld-%ld\"", token, (long long)vTotal, (long)vst.st_mtime];
         struct tm gm;
         gmtime_r(&vst.st_mtime, &gm);
@@ -3427,7 +3595,10 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
         };
     }
 
+    // The HTTP callback and the synchronous JS bridge run on the same serial queue.
+    self.uploadBatch = ParseQueryParam(conn.query, @"batch");
     JSValue *respVal = [self.httpHandler callWithArguments:@[reqDict]];
+    self.uploadBatch = nil;
     if (conn.isStreamingUpload && conn.uploadTempPath && conn.uploadTempPath.length > 0) {
         const char *tmpC = [conn.uploadTempPath UTF8String];
         if (tmpC) unlink(tmpC);
@@ -3895,9 +4066,9 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
     self.listenSource = lsrc;
     self.httpHandler = handler;
 
-    __weak TransferDaemon *weakSelf = self;
+    __weak AirTransfer7Daemon *weakSelf = self;
     dispatch_source_set_cancel_handler(lsrc, ^{
-        TransferDaemon *strong = weakSelf;
+        AirTransfer7Daemon *strong = weakSelf;
         if (strong && strong.listenFD >= 0) {
             close(strong.listenFD);
             strong.listenFD = -1;
@@ -3915,7 +4086,7 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
 #pragma mark - JSContext Lifecycle & Bridge
 
 - (void)installBridgeOnContext:(JSContext *)ctx {
-    __weak TransferDaemon *weakSelf = self;
+    __weak AirTransfer7Daemon *weakSelf = self;
 
     ctx.exceptionHandler = ^(JSContext *context, JSValue *exception) {
         NSString *stack = [exception[@"stack"] toString];
@@ -3947,7 +4118,7 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
     };
 
     ctx[@"__ios7IsUserToggle"] = ^BOOL{
-        TransferDaemon *s = weakSelf;
+        AirTransfer7Daemon *s = weakSelf;
         return s ? s.isUserToggle : NO;
     };
 
@@ -3962,7 +4133,7 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
     };
 
     ctx[@"__ios7SetTimeout"] = ^double(JSValue *fnVal, JSValue *msVal) {
-        TransferDaemon *s = weakSelf;
+        AirTransfer7Daemon *s = weakSelf;
         if (!s || !s.running || !fnVal || fnVal.isUndefined || fnVal.isNull) return 0;
 
         double ms = (msVal && !msVal.isUndefined && !msVal.isNull) ? [msVal toDouble] : 0;
@@ -3981,7 +4152,7 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
         s.timers[@(tid)] = @{@"source": timer, @"callback": fnVal};
 
         dispatch_source_set_event_handler(timer, ^{
-            TransferDaemon *strong = weakSelf;
+            AirTransfer7Daemon *strong = weakSelf;
             if (!strong) return;
             NSDictionary *entry = strong.timers[@(tid)];
             if (!entry) return;
@@ -3998,7 +4169,7 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
     };
 
     ctx[@"__ios7ClearTimeout"] = ^(JSValue *idVal) {
-        TransferDaemon *s = weakSelf;
+        AirTransfer7Daemon *s = weakSelf;
         if (!s || !idVal || idVal.isUndefined || idVal.isNull) return;
         uint64_t tid = (uint64_t)[idVal toDouble];
         NSDictionary *entry = s.timers[@(tid)];
@@ -4162,13 +4333,13 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
     };
 
     ctx[@"__ios7EnqueueMediaImport"] = ^NSDictionary *(JSValue *pathVal, JSValue *nameVal, JSValue *albumVal, JSValue *routeVal) {
-        TransferDaemon *s = weakSelf;
+        AirTransfer7Daemon *s = weakSelf;
         NSString *stagedPath = (pathVal && !pathVal.isUndefined && !pathVal.isNull) ? [pathVal toString] : @"";
         NSString *fileName = (nameVal && !nameVal.isUndefined && !nameVal.isNull) ? [nameVal toString] : [stagedPath lastPathComponent];
         NSString *albumName = (albumVal && !albumVal.isUndefined && !albumVal.isNull) ? [albumVal toString] : @"";
         NSString *routeKind = (routeVal && !routeVal.isUndefined && !routeVal.isNull) ? [routeVal toString] : @"photos-image";
         int port = s ? s.boundPort : 0;
-        return EnqueueMediaImportAsync(stagedPath, fileName, albumName, routeKind, port);
+        return EnqueueMediaImportAsync(stagedPath, fileName, albumName, routeKind, port, s.uploadBatch);
     };
 
     ctx[@"__ios7GetBaseDir"] = ^NSString *{
@@ -4193,12 +4364,12 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
     };
 
     ctx[@"__ios7SaveToVideos"] = ^NSDictionary *(JSValue *pathVal, JSValue *nameVal, JSValue *albumVal) {
-        TransferDaemon *s = weakSelf;
+        AirTransfer7Daemon *s = weakSelf;
         NSString *stagedPath = (pathVal && !pathVal.isUndefined && !pathVal.isNull) ? [pathVal toString] : @"";
         NSString *fileName = (nameVal && !nameVal.isUndefined && !nameVal.isNull) ? [nameVal toString] : [stagedPath lastPathComponent];
         NSString *albumName = (albumVal && !albumVal.isUndefined && !albumVal.isNull) ? [albumVal toString] : @"";
         int port = s ? s.boundPort : 0;
-        return SaveVideoToVideosApp(stagedPath, fileName, albumName, port);
+        return EnqueueMediaImportAsync(stagedPath, fileName, albumName, @"videos", port, s.uploadBatch);
     };
 
     ctx[@"__ios7CreatePhotoAlbum"] = ^NSDictionary *(JSValue *albumVal) {
@@ -4237,7 +4408,7 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
     };
 
     ctx[@"__ios7HttpStart"] = ^int(JSValue *portVal, JSValue *handlerVal) {
-        TransferDaemon *s = weakSelf;
+        AirTransfer7Daemon *s = weakSelf;
         if (!s || !s.running) return 0;
         int port = (portVal && !portVal.isUndefined && !portVal.isNull) ? [portVal toInt32] : 8787;
         if (port < 0 || port > 65535) port = 8787;
@@ -4265,6 +4436,7 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
         AppendLog([NSString stringWithFormat:@"Cannot load %@: %@", scriptPath, err.localizedDescription ?: @"missing"]);
         self.running = NO;
         ReleasePowerAssertion();
+        WritePersistedState(0);
         PostStateSync(0);
         return;
     }
@@ -4278,7 +4450,7 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
 
     [ctx evaluateScript:script];
 
-    JSValue *hostObj = ctx[@"TransferHost"];
+    JSValue *hostObj = ctx[@"AirTransfer7Host"];
     if (hostObj && !hostObj.isUndefined && !hostObj.isNull) {
         JSValue *startFn = hostObj[@"start"];
         if (startFn && !startFn.isUndefined && !startFn.isNull) {
@@ -4296,17 +4468,19 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
         self.running = NO;
         self.context = nil;
         ReleasePowerAssertion();
+        WritePersistedState(0);
         PostStateSync(0);
         return;
     }
-    PostStateSync(1);
+    dispatch_async(MediaImportSerialQueue(), ^{ @autoreleasepool { AuditMovies(); } });
+    PostStateSync(((uint64_t)getpid() << 16) | (uint16_t)self.boundPort);
 }
 
 - (void)stop {
     AppendLog(@"Stopping JSContext host");
 
     if (self.context) {
-        JSValue *hostObj = self.context[@"TransferHost"];
+        JSValue *hostObj = self.context[@"AirTransfer7Host"];
         if (hostObj && !hostObj.isUndefined && !hostObj.isNull) {
             JSValue *stopFn = hostObj[@"stop"];
             if (stopFn && !stopFn.isUndefined && !stopFn.isNull) {
@@ -4334,15 +4508,15 @@ int main(int argc, char *argv[]) {
         CleanupStartupMediaDirs();
         WriteDaemonPid();
 
-        dispatch_queue_t transferQueue = dispatch_queue_create("com.local.transfer.queue", DISPATCH_QUEUE_SERIAL);
-        TransferDaemon *daemon = [[TransferDaemon alloc] initWithQueue:transferQueue];
+        dispatch_queue_t transferQueue = dispatch_queue_create("com.local.airtransfer7.queue", DISPATCH_QUEUE_SERIAL);
+        AirTransfer7Daemon *daemon = [[AirTransfer7Daemon alloc] initWithQueue:transferQueue];
 
         uint64_t initialState = ReadPersistedState();
         int notifyToken = 0;
         int startToken = 0;
         int stopToken = 0;
 
-        uint32_t status = notify_register_dispatch("com.local.transfer.toggle", &notifyToken, transferQueue, ^(int token) {
+        uint32_t status = notify_register_dispatch("com.local.airtransfer7.toggle", &notifyToken, transferQueue, ^(int token) {
             uint64_t rawState = 0;
             uint32_t gst = notify_get_state(token, &rawState);
             uint64_t normalized = (gst == NOTIFY_STATUS_OK) ? ((rawState != 0) ? 1 : 0) : ReadPersistedState();
@@ -4359,7 +4533,7 @@ int main(int argc, char *argv[]) {
             }
         });
 
-        notify_register_dispatch("com.local.transfer.start", &startToken, transferQueue, ^(int token) {
+        notify_register_dispatch("com.local.airtransfer7.start", &startToken, transferQueue, ^(int token) {
             (void)token;
             WritePersistedState(1);
             if (status == NOTIFY_STATUS_OK) {
@@ -4370,7 +4544,7 @@ int main(int argc, char *argv[]) {
             }
         });
 
-        notify_register_dispatch("com.local.transfer.stop", &stopToken, transferQueue, ^(int token) {
+        notify_register_dispatch("com.local.airtransfer7.stop", &stopToken, transferQueue, ^(int token) {
             (void)token;
             WritePersistedState(0);
             if (status == NOTIFY_STATUS_OK) {
@@ -4387,9 +4561,9 @@ int main(int argc, char *argv[]) {
         } else {
             AppendLog([NSString stringWithFormat:@"notify_register_dispatch failed: %u", (unsigned)status]);
         }
-        PostStateSync(initialState);
+        if (!initialState) PostStateSync(0);
 
-        AppendLog([NSString stringWithFormat:@"transferd initialized (pid=%d, uid=%d, bootState=%llu)",
+        AppendLog([NSString stringWithFormat:@"airtransfer7d initialized (pid=%d, uid=%d, bootState=%llu)",
                    (int)getpid(), (int)getuid(), (unsigned long long)initialState]);
 
         if (initialState == 1) {

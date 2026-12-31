@@ -3,9 +3,9 @@ ARCHS := arm64
 
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = TransferPhotos
-TransferPhotos_FILES = TransferPhotos.m
-TransferPhotos_FRAMEWORKS = Foundation CoreData
-TransferPhotos_CFLAGS = -fobjc-arc -fno-objc-exceptions -fno-exceptions -fno-threadsafe-statics -Wno-expansion-to-defined -Wno-deprecated-declarations
+TWEAK_NAME = AirTransferPhotos
+AirTransferPhotos_FILES = AirTransferPhotos.m
+AirTransferPhotos_FRAMEWORKS = Foundation CoreData
+AirTransferPhotos_CFLAGS = -fobjc-arc -fno-objc-exceptions -fno-exceptions -fno-threadsafe-statics -Wno-expansion-to-defined -Wno-deprecated-declarations
 
 include $(THEOS_MAKE_PATH)/tweak.mk

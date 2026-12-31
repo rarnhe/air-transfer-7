@@ -1,5 +1,3 @@
-#include "../BadgeMode.h"
-#import <QuartzCore/QuartzCore.h>
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -349,61 +347,6 @@ static UIImage *LoadMaskedIconImage(BOOL isOn, UIImage *origImg) {
     return masked ?: customImg;
 }
 
-// iOS 7 may skip badgeNumberOrString entirely when the application has no badge.
-static ATBadgeMode badgeMode = ATBadgeAuto;
-static int badgeWatch = NOTIFY_TOKEN_INVALID;
-static unsigned badgeGeneration, nativeHits;
-static BOOL graceExpired;
-static BOOL UseLabel(unsigned bit) {
-    return ATUseLabel(badgeMode, gBadgePort, orig_SBApplicationIcon_badgeNumberOrString != NULL,
-                      graceExpired, nativeHits & bit);
-}
-
-static NSHashTable *portViews;
-static char portLabelKey;
-static void (*originalLayout)(UIView *, SEL);
-static void LayoutPort(UIView *view) {
-    UILabel *label = objc_getAssociatedObject(view, &portLabelKey);
-    id icon = [(id)view respondsToSelector:@selector(icon)] ? [(id)view icon] : nil;
-    if (!IsTransferIcon(icon) && !IconMatches(icon, kPhotosSectionID)) {
-        if (label) {
-            [label removeFromSuperview];
-            objc_setAssociatedObject(view, &portLabelKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        return;
-    }
-    [portViews addObject:view];
-    if (!UseLabel(IsTransferIcon(icon) ? 1 : 2)) {
-        label.hidden = YES;
-        return;
-    }
-    if (!label) {
-        label = [[UILabel alloc] initWithFrame:CGRectZero];
-        label.userInteractionEnabled = NO;
-        label.textAlignment = NSTextAlignmentCenter;
-        label.font = [UIFont boldSystemFontOfSize:14];
-        label.textColor = [UIColor whiteColor];
-        label.backgroundColor = [UIColor colorWithRed:1 green:0.18 blue:0.21 alpha:1];
-        label.layer.cornerRadius = 11;
-        label.clipsToBounds = YES;
-        objc_setAssociatedObject(view, &portLabelKey, label, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [view addSubview:label];
-    }
-    label.hidden = NO;
-    label.text = [NSString stringWithFormat:@"%d", gBadgePort];
-    CGFloat width = ceil([label sizeThatFits:CGSizeMake(90,22)].width) + 12;
-    CGFloat inset = view.clipsToBounds ? 0 : 7;
-    label.frame = CGRectMake(CGRectGetMaxX(view.bounds) - width + inset, -inset, width, 22);
-    if (view.subviews.lastObject != label) [view bringSubviewToFront:label];
-}
-static void LayoutIcon(UIView *view, SEL cmd) {
-    originalLayout(view, cmd);
-    LayoutPort(view);
-}
-static void UpdatePortLabels(void) {
-    for (UIView *view in portViews.allObjects) LayoutPort(view);
-}
-
 static void ReloadIconObject(id icon) {
     if (!icon) return;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -456,25 +399,9 @@ static int LivePort(void) {
 
 static void RefreshPort(void) {
     int port = LivePort();
-    uint64_t mode = ATBadgeAuto;
-    if (badgeWatch == NOTIFY_TOKEN_INVALID || notify_get_state(badgeWatch, &mode) != NOTIFY_STATUS_OK ||
-        mode >= ATBadgeCount) mode = ATBadgeAuto;
-    if (port == gBadgePort && mode == badgeMode) return;
+    if (port == gBadgePort) return;
     gBadgePort = port;
-    badgeMode = (ATBadgeMode)mode;
-    nativeHits = 0;
-    graceExpired = NO;
-    unsigned generation = ++badgeGeneration;
-    UpdatePortLabels();
     ReloadPortIconsFromModel();
-    if (!port) return;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        if (generation != badgeGeneration || !gBadgePort) return;
-        graceExpired = YES;
-        UpdatePortLabels();
-        TweakAppendLog([NSString stringWithFormat:@"Badge mode=%llu getterMask=%u labelMask=%u",
-            (unsigned long long)mode, nativeHits, (UseLabel(1) ? 1u : 0u) | (UseLabel(2) ? 2u : 0u)]);
-    });
 }
 
 static void MonitorDaemon(void) {
@@ -700,15 +627,9 @@ static void hook_SBApplicationIcon_launchFromLocationContext(id self, SEL _cmd, 
 }
 
 static id hook_SBApplicationIcon_badgeNumberOrString(id self, SEL _cmd) {
-    unsigned bit = IsTransferIcon(self) ? 1 : (IconMatches(self, kPhotosSectionID) ? 2 : 0);
-    if (bit && gBadgePort > 0) {
-        if (UseLabel(bit)) return nil;
-        if (!(nativeHits & bit)) {
-            nativeHits |= bit;
-            TweakAppendLog([NSString stringWithFormat:@"Badge NSString getter bit=%u mode=%d", bit, badgeMode]);
-        }
-        const char *sample = ATBadgeSample(badgeMode);
-        return sample ? [NSString stringWithUTF8String:sample] : [NSString stringWithFormat:@"%d", gBadgePort];
+    // Keep the working NSString path and leave the system's stored badge intact.
+    if (gBadgePort > 0 && (IsTransferIcon(self) || IconMatches(self, kPhotosSectionID))) {
+        return [NSString stringWithFormat:@"%d", gBadgePort];
     }
     return orig_SBApplicationIcon_badgeNumberOrString
         ? orig_SBApplicationIcon_badgeNumberOrString(self, _cmd)
@@ -1291,9 +1212,6 @@ static void AirTransferTweakInit(void) {
     notify_register_check(kNotifyToggle, &gToggleToken);
     notify_register_check(kNotifyStateSync, &gStateSyncToken);
 
-    notify_register_dispatch(AT_BADGE_CHANNEL, &badgeWatch, dispatch_get_main_queue(), ^(int token) {
-        MonitorDaemon();
-    });
     dispatch_async(dispatch_get_main_queue(), ^{ MonitorDaemon(); });
     notify_register_dispatch(kNotifyStateSync, &gStateWatchToken, dispatch_get_main_queue(), ^(int token) {
         uint64_t syncVal = 0;
@@ -1367,12 +1285,6 @@ static void AirTransferTweakInit(void) {
         EnsureBulletinDataProviderRegistered();
     });
 
-    Class iconViewClass = objc_getClass("SBIconView");
-    if (iconViewClass && class_getInstanceMethod(iconViewClass, @selector(icon)) &&
-        class_getInstanceMethod(iconViewClass, @selector(layoutSubviews))) {
-        portViews = [NSHashTable weakObjectsHashTable];
-        MSHookMessageEx(iconViewClass, @selector(layoutSubviews), (IMP)LayoutIcon, (IMP *)&originalLayout);
-    }
     Class iconClass = objc_getClass("SBApplicationIcon");
     if (iconClass) {
         if (class_getInstanceMethod(iconClass, @selector(generateIconImage:))) {

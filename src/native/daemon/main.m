@@ -1,4 +1,3 @@
-#include "../BadgeMode.h"
 #import <objc/runtime.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <MediaPlayer/MediaPlayer.h>
@@ -479,14 +478,6 @@ static BOOL OpenURLInSafari(NSString *urlString) {
     }
 
     return NO;
-}
-
-static int gBadgeToken = NOTIFY_TOKEN_INVALID;
-static BOOL PublishBadgeMode(ATBadgeMode mode) {
-    if (gBadgeToken == NOTIFY_TOKEN_INVALID &&
-        notify_register_check(AT_BADGE_CHANNEL, &gBadgeToken) != NOTIFY_STATUS_OK) return NO;
-    return notify_set_state(gBadgeToken, mode) == NOTIFY_STATUS_OK &&
-        notify_post(AT_BADGE_CHANNEL) == NOTIFY_STATUS_OK;
 }
 
 static int gStateSyncToken = NOTIFY_TOKEN_INVALID;
@@ -3446,36 +3437,6 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
         return;
     }
 
-    if ([conn.path isEqualToString:@"/api/badge-mode"]) {
-        NSString *host = [NSString stringWithFormat:@"127.0.0.1:%d", self.boundPort];
-        NSString *origin = conn.headers[@"origin"];
-        if (![conn.remoteAddress isEqualToString:@"127.0.0.1"] ||
-            ![conn.headers[@"host"] isEqualToString:host] ||
-            (origin && ![origin isEqualToString:[@"http://" stringByAppendingString:host]])) {
-            [self sendJsonResponse:conn status:403 object:@{@"ok":@NO} cors:NO];
-            return;
-        }
-        NSArray *modes = @[@"auto",@"8787",@"ON",@"arrows",@"label"];
-        if ([conn.method isEqualToString:@"POST"]) {
-            NSUInteger mode = [modes indexOfObject:conn.headers[@"x-airtransfer-badge"] ?: @""];
-            if (mode >= ATBadgeCount || !PublishBadgeMode((ATBadgeMode)mode)) {
-                [self sendJsonResponse:conn status:mode >= ATBadgeCount ? 400 : 503 object:@{@"ok":@NO} cors:NO];
-                return;
-            }
-        } else if (![conn.method isEqualToString:@"GET"]) {
-            [self sendJsonResponse:conn status:405 object:@{@"ok":@NO} cors:NO];
-            return;
-        }
-        uint64_t mode = 0;
-        if (gBadgeToken == NOTIFY_TOKEN_INVALID || notify_get_state(gBadgeToken, &mode) != NOTIFY_STATUS_OK ||
-            mode >= modes.count) {
-            [self sendJsonResponse:conn status:503 object:@{@"ok":@NO} cors:NO];
-            return;
-        }
-        [self sendJsonResponse:conn status:200 object:@{@"ok":@YES, @"mode":modes[mode]} cors:NO];
-        return;
-    }
-
     if ([conn.path isEqualToString:@"/api/owner"]) {
         [self sendSimpleResponse:conn status:204 body:@"" extraHeaders:nil];
         return;
@@ -4490,7 +4451,6 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
         return;
     }
     dispatch_async(MediaImportSerialQueue(), ^{ @autoreleasepool { AuditMovies(); AuditLastTrack(); } });
-    PublishBadgeMode(ATBadgeAuto);
     PostStateSync(((uint64_t)getpid() << 16) | (uint16_t)self.boundPort);
 }
 

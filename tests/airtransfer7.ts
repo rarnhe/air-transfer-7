@@ -49,14 +49,19 @@ assert(photos.includes('InstallPhotosAppDeepLinkHooks();') && photos.includes('I
 assert(shell.includes('notify_post("com.local.airtransfer7.toggle")') && !shell.includes('AudioServicesPlaySystemSound'));
 assert(!/1104|1105/.test(tweak));
 assert(tweak.includes('LoadMaskedIconImage(gBadgePort > 0, orig)'));
-assert(tweak.includes('!IsTransferIcon(icon) && !IconMatches(icon, kPhotosSectionID)'));
-assert(tweak.includes('label.userInteractionEnabled = NO') && tweak.includes('@[kTransferBundleID, kPhotosSectionID]'));
+assert(tweak.includes('@[kTransferBundleID, kPhotosSectionID]'));
 const launchHooks = tweak.slice(tweak.indexOf('static void hook_SBApplicationIcon_launchFromLocation'),tweak.indexOf('static BOOL IsNotificationCenterVisible'));
 const getterStart = launchHooks.indexOf('static id hook_SBApplicationIcon_badgeNumberOrString');
 const getterEnd = launchHooks.indexOf('static void hook_SBIconController_iconTapped');
 assert(getterStart > 0 && getterEnd > getterStart);
 const getter = launchHooks.slice(getterStart,getterEnd);
-assert(getter.includes('kPhotosSectionID') && !getter.includes('HandleAirTransferTweak'));
+assert(getter.includes('gBadgePort > 0 && (IsTransferIcon(self) || IconMatches(self, kPhotosSectionID))'));
+assert(getter.includes('return [NSString stringWithFormat:@"%d", gBadgePort]'));
+assert(getter.includes('orig_SBApplicationIcon_badgeNumberOrString(self, _cmd)'));
+assert(!getter.includes('HandleAirTransferTweak'));
+assert(!/UILabel|LayoutPort|SBIconView|ATBadge|badge-mode/.test(tweak));
+assert(!/badge-mode|badge-choice|ATBadge/.test(daemon + read('assets/index.html')));
+console.log('Native decimal badge PASS: live port on both icons, original getter when stopped, no overlay');
 assert(!(launchHooks.slice(0,getterStart)+launchHooks.slice(getterEnd)).includes('kPhotosSectionID'));
 assert(launchHooks.includes('if (IsTransferIcon(icon))') && launchHooks.includes('HandleAirTransferTweak(icon);'));
 assert(launchHooks.includes('orig_SBIconController_iconTapped(self, _cmd, iconView)'));
@@ -129,4 +134,3 @@ function exercise(result: string) {
 }
 for(const result of ['success','failed','wrong','fallback']) exercise(result);
 console.log('AirTransfer7 manifest + native source checks and browser queued / verified / failed / mismatched batch / Photos fallback passed');
-assert(tweak.includes('objc_getClass("SBIconView")') && tweak.includes('LayoutPort(view)') && tweak.includes('label.hidden = YES'));

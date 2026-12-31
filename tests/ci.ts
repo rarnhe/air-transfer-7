@@ -30,13 +30,6 @@ async function run(): Promise<void> {
     // 1. Hexagonal architecture, flat dist/, single index.html, UTF-16LE .reg & Babel ES3 unit tests
     runTsTest('tests/architecture.ts', env);
     runTsTest('tests/airtransfer7.ts', env);
-    runTsTest('tests/badge.ts', env);
-    if (process.platform !== 'win32' && (process.env.GITHUB_ACTIONS || process.env.TEST_BADGE_C)) {
-      const binary = path.join(temp, 'badge-mode');
-      execFileSync('cc', ['-std=c99','tests/badge-mode.c','-o',binary], {stdio:'inherit'});
-      execFileSync(binary, [], {stdio:'inherit'});
-      console.log('Native badge policy PASS: UTF-8 samples, strict isolation and fallback');
-    }
     if (process.platform === 'win32') runTsTest('tests/windows.ts', env);
 
     // 2. Trusted LAN Node.js Read/Write HTTP server & SFTP transfer integration tests

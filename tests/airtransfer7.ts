@@ -36,6 +36,16 @@ assert(movie.includes('/iTunes_Control/Music/F00') && movie.includes('newWithDic
 assert(movie.includes('MPMediaTypeMovie') && movie.includes('@"TotalTime"') && movie.includes('@"Title": title'));
 assert(movie.includes('MovieMethod(class_getInstanceMethod') && daemon.includes('[pid isEqual:expectedPID]'));
 assert(!/SaveMediaToPhotos|Purchases|sqlite3|StoreServices|AVAssetExportSession/.test(movie));
+const reference = daemon.slice(daemon.indexOf('static void ApplyMovieClass'),daemon.indexOf('static void LogNewMedia'));
+assert(reference.includes('@"MediaType",@"MediaKind",@"IsVideo",@"IsMusicVideo"'));
+assert(!/StoreID|Purchase|PersistentID"\s*,|LocationFileName/.test(reference));
+assert(movie.indexOf('ApplyMovieClass(') >= 0 && movie.indexOf('ApplyMovieClass(') < movie.indexOf('newWithDictionary:properties'));
+assert(movie.includes('notifyLibraryImportDidFinish') && movie.includes('LastTrackPath()'));
+assert(daemon.includes('newWithPersistentID:pid.longLongValue inLibrary:db') && daemon.includes('AuditLastTrack();'));
+assert(daemon.includes('left.st_dev == right.st_dev && left.st_ino == right.st_ino'));
+assert(daemon.includes('NSArray *all = [[MPMediaQuery new] items]') && daemon.includes('LogNewMedia(before, expectedPID, token)'));
+assert(daemon.includes('!SameMovieFile(row[@"path"], path)) continue;'));
+console.log('ML3 source checks passed: reference classification, independent readback, delta, file identity and restart audit');
 assert(!native('photos/AirTransferPhotos.m').includes('Poster probe'));
 const audit=(status:string,id='18446744073709551601') =>
   'Movie audit token=sample.mp4 persistentID='+id+' file=旅行 1.mp4 original=旅行 1 current=旅行 1 status='+status+'\n';

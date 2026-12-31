@@ -1689,8 +1689,8 @@ static NSArray *MovieItems(void) {
     return query.items;
 }
 
-static NSSet *ExistingMovieIDs(void) {
-    NSArray *movies = MovieItems();
+static NSSet *ExistingMediaIDs(void) {
+    NSArray *movies = [[MPMediaQuery new] items];
     if (!movies) return nil;
     NSMutableSet *ids = [NSMutableSet set];
     for (MPMediaItem *item in movies) {
@@ -1764,20 +1764,143 @@ static void AuditMovies(void) {
     }
 }
 
-// Confirm two fresh library reads for the same new ID. Do not retry the download
-// on a timeout: the store may still be finishing it asynchronously.
-static NSDictionary *VerifyMovie(NSSet *before, NSString *title, NSString *token, double seconds, NSDictionary *identity, NSNumber *expectedPID) {
+@protocol LocalMovieAPI
++ (id)sharedLibrary;
++ (id)newWithPersistentID:(long long)pid inLibrary:(id)library;
+- (BOOL)existsInLibrary;
+- (NSString *)absoluteFilePath;
+- (id)valueForProperty:(NSString *)property;
+- (void)notifyLibraryImportDidFinish;
++ (id)newWithDictionary:(NSDictionary *)properties inLibrary:(id)library;
+- (void)populateLocationPropertiesWithPath:(NSString *)path;
+- (long long)persistentID;
+@end
+
+// Refuse unknown ABIs before invoking any private method.
+static BOOL MovieMethod(Method method, char result, unsigned count) {
+    if (!method || method_getNumberOfArguments(method) != count + 2) return NO;
+    char type[64];
+    method_getReturnType(method, type, sizeof(type));
+    if (*type != result) return NO;
+    for (unsigned i = 0; i < count; i++) {
+        method_getArgumentType(method, i + 2, type, sizeof(type));
+        if (*type != '@') return NO;
+    }
+    return YES;
+}
+
+static NSString *TrackKey(void *handle, NSString *suffix) {
+    NSString *name = [@"ML3TrackProperty" stringByAppendingString:suffix];
+    NSString *__unsafe_unretained *key = (NSString *__unsafe_unretained *)dlsym(handle, name.UTF8String);
+    return key && [*key isKindOfClass:NSString.class] ? *key : nil;
+}
+
+static BOOL SameMovieFile(NSString *a, NSString *b) {
+    struct stat left, right;
+    return a.length && b.length && !stat(a.fileSystemRepresentation, &left) &&
+        !stat(b.fileSystemRepresentation, &right) && S_ISREG(left.st_mode) &&
+        left.st_dev == right.st_dev && left.st_ino == right.st_ino;
+}
+
+// Read a fresh entity. A wrapper with an ID alone does not prove membership.
+static NSDictionary *ReadTrack(void *handle, id db, NSNumber *pid) {
+    Class<LocalMovieAPI> cls = NSClassFromString(@"ML3Track");
+    SEL sel = @selector(newWithPersistentID:inLibrary:);
+    Method m = class_getClassMethod(cls, sel);
+    char a[32], b[32], r[32];
+    if (!m || method_getNumberOfArguments(m) != 4) return @{};
+    method_getArgumentType(m, 2, a, sizeof(a));
+    method_getArgumentType(m, 3, b, sizeof(b));
+    method_getReturnType(m, r, sizeof(r));
+    if (*a != 'q' || *b != '@' || *r != '@') return @{};
+    NSMutableDictionary *row = [NSMutableDictionary dictionary];
+    @try {
+        id<LocalMovieAPI> entity = [cls newWithPersistentID:pid.longLongValue inLibrary:db];
+        if (!entity) return @{@"exists": @NO};
+        Method check = class_getInstanceMethod(cls, @selector(existsInLibrary));
+        if (MovieMethod(check, 'B', 0) || MovieMethod(check, 'c', 0)) {
+            row[@"exists"] = @([entity existsInLibrary]);
+            if (![row[@"exists"] boolValue]) return row;
+        }
+        if (MovieMethod(class_getInstanceMethod(cls, @selector(absoluteFilePath)), '@', 0)) {
+            id path = [entity absoluteFilePath];
+            if ([path isKindOfClass:NSString.class]) row[@"path"] = path;
+        }
+        if (MovieMethod(class_getInstanceMethod(cls, @selector(valueForProperty:)), '@', 1)) {
+            for (NSString *field in @[@"MediaType",@"MediaKind",@"HasVideo",@"IsVideo",@"IsMusicVideo",
+                                     @"Hidden",@"IsLocal",@"IsInMyLibrary",@"IsUserDisabled",@"BaseLocationID"]) {
+                NSString *key = TrackKey(handle, field);
+                if (!key) continue;
+                @try {
+                    id value = [entity valueForProperty:key];
+                    if ([value isKindOfClass:NSNumber.class] || [value isKindOfClass:NSString.class])
+                        row[field] = value;
+                } @catch (NSException *e) { continue; }
+            }
+        }
+    } @catch (NSException *e) { row[@"error"] = e.name; }
+    return row;
+}
+
+static void LogTrack(NSString *phase, NSNumber *pid, NSDictionary *row, NSString *path) {
+    NSString *fields = [[row description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    AppendLog([NSString stringWithFormat:@"ML3 %@ pid=%@ sameFile=%d fields=%@", phase, pid,
+               SameMovieFile(row[@"path"], path), fields]);
+}
+
+// Only borrow classification, never a reference movie's identity, location or store flags.
+static void ApplyMovieClass(void *handle, id db, NSMutableDictionary *properties) {
+    for (MPMediaItem *candidate in MovieItems()) {
+        NSNumber *pid = [candidate valueForProperty:MPMediaItemPropertyPersistentID];
+        if (!pid || ![candidate valueForProperty:MPMediaItemPropertyAssetURL]) continue;
+        NSDictionary *row = ReadTrack(handle, db, pid);
+        NSString *path = row[@"path"];
+        if (![[path stringByResolvingSymlinksInPath] hasPrefix:[[@"/var/mobile/Media/iTunes_Control/Music" stringByResolvingSymlinksInPath] stringByAppendingString:@"/"]] ||
+            ![NSFileManager.defaultManager fileExistsAtPath:path] || [row[@"IsMusicVideo"] boolValue] ||
+            ![row[@"MediaType"] isKindOfClass:NSNumber.class] || ![row[@"MediaType"] unsignedLongLongValue]) continue;
+        LogTrack(@"reference", pid, row, path);
+        for (NSString *field in @[@"MediaType",@"MediaKind",@"IsVideo",@"IsMusicVideo"]) {
+            id value = row[field];
+            NSString *key = TrackKey(handle, field);
+            if (key && [value isKindOfClass:NSNumber.class]) properties[key] = value;
+        }
+        return;
+    }
+    AppendLog(@"ML3 reference unavailable, using default movie classification");
+}
+
+static void LogNewMedia(NSSet *before, NSNumber *expectedPID, NSString *token) {
+    NSArray *all = [[MPMediaQuery new] items];
+    NSUInteger added = 0;
+    for (MPMediaItem *item in all) {
+        NSNumber *pid = [item valueForProperty:MPMediaItemPropertyPersistentID];
+        if (!pid || [before containsObject:pid]) continue;
+        if (++added > 12 && ![pid isEqual:expectedPID]) continue;
+        AppendLog([NSString stringWithFormat:@"ML3 delta token=%@ pid=%@ expected=%d type=%@ asset=%d duration=%@",
+            token, pid, [pid isEqual:expectedPID], [item valueForProperty:MPMediaItemPropertyMediaType],
+            [item valueForProperty:MPMediaItemPropertyAssetURL] != nil,
+            [item valueForProperty:MPMediaItemPropertyPlaybackDuration]]);
+    }
+    AppendLog([NSString stringWithFormat:@"ML3 query token=%@ available=%d added=%lu",token,all != nil,(unsigned long)added]);
+}
+
+static NSDictionary *VerifyMovie(NSSet *before, NSString *title, NSString *token, double seconds, NSDictionary *identity, NSNumber *expectedPID, void *handle, id db, NSString *path) {
     if (!before) return @{@"ok": @NO, @"error": @"视频已排队，无法读取导入前的媒体库，请在视频 App 核对"};
     NSTimeInterval end = [NSProcessInfo processInfo].systemUptime + 120;
     NSNumber *previous = nil;
     NSMutableSet *logged = [NSMutableSet set];
+    unsigned iteration = 0;
     do {
         @autoreleasepool {
             [NSThread sleepForTimeInterval:1.0];
+            if (++iteration == 1 || iteration == 10) LogNewMedia(before, expectedPID, token);
             NSNumber *match = nil;
             for (MPMediaItem *item in MovieItems()) {
                 NSNumber *pid = [item valueForProperty:MPMediaItemPropertyPersistentID];
-                if (![pid isEqual:expectedPID] || [before containsObject:pid]) continue;
+                if (!pid || [before containsObject:pid]) continue;
+                NSDictionary *row = ReadTrack(handle, db, pid);
+                if ((row[@"path"] || ![pid isEqual:expectedPID]) &&
+                    !SameMovieFile(row[@"path"], path)) continue;
                 NSString *name = [item valueForProperty:MPMediaItemPropertyTitle];
                 NSURL *url = [item valueForProperty:MPMediaItemPropertyAssetURL];
                 double duration = [[item valueForProperty:MPMediaItemPropertyPlaybackDuration] doubleValue];
@@ -1800,28 +1923,10 @@ static NSDictionary *VerifyMovie(NSSet *before, NSString *title, NSString *token
             previous = match;
         }
     } while ([NSProcessInfo processInfo].systemUptime < end);
+    LogNewMedia(before, expectedPID, token);
+    LogTrack(@"timeout", expectedPID, ReadTrack(handle, db, expectedPID), path);
     AppendLog([NSString stringWithFormat:@"Video verification timed out token=%@ title=%@", token, title]);
     return @{@"ok": @NO, @"error": @"视频已排队，未确认新视频、标题或时长，请在视频 App 核对后再重试"};
-}
-
-@protocol LocalMovieAPI
-+ (id)sharedLibrary;
-+ (id)newWithDictionary:(NSDictionary *)properties inLibrary:(id)library;
-- (void)populateLocationPropertiesWithPath:(NSString *)path;
-- (long long)persistentID;
-@end
-
-// Refuse unknown ABIs before invoking any private method.
-static BOOL MovieMethod(Method method, char result, unsigned count) {
-    if (!method || method_getNumberOfArguments(method) != count + 2) return NO;
-    char type[64];
-    method_getReturnType(method, type, sizeof(type));
-    if (*type != result) return NO;
-    for (unsigned i = 0; i < count; i++) {
-        method_getArgumentType(method, i + 2, type, sizeof(type));
-        if (*type != '@') return NO;
-    }
-    return YES;
 }
 
 static NSDictionary *MovieFailure(NSString *message) {
@@ -1829,10 +1934,34 @@ static NSDictionary *MovieFailure(NSString *message) {
     return @{@"ok": @NO, @"error": message};
 }
 
-static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName) {
+static void *MovieFramework(void) {
     static void *handle;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ handle = dlopen("/System/Library/PrivateFrameworks/MusicLibrary.framework/MusicLibrary", RTLD_LAZY); });
+    return handle;
+}
+
+static NSString *LastTrackPath(void) {
+    return [BaseDir() stringByAppendingPathComponent:@"last-ml3-track.plist"];
+}
+
+// Reopen after a process restart, independently of the verified-only audit.
+static void AuditLastTrack(void) {
+    NSDictionary *last = [NSDictionary dictionaryWithContentsOfFile:LastTrackPath()];
+    NSNumber *pid = last[@"pid"];
+    NSString *path = last[@"path"];
+    if (![pid isKindOfClass:NSNumber.class] || ![path isKindOfClass:NSString.class]) return;
+    void *handle = MovieFramework();
+    Class<LocalMovieAPI> library = NSClassFromString(@"ML3MusicLibrary");
+    if (!handle || !library || !MovieMethod(class_getClassMethod(library, @selector(sharedLibrary)), '@', 0)) return;
+    @try {
+        id db = [library sharedLibrary];
+        if (db) LogTrack(@"restart", pid, ReadTrack(handle, db, pid), path);
+    } @catch (NSException *e) { AppendLog([@"ML3 restart failed " stringByAppendingString:e.name]); }
+}
+
+static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName) {
+    void *handle = MovieFramework();
     Class<LocalMovieAPI> library = NSClassFromString(@"ML3MusicLibrary");
     Class<LocalMovieAPI> track = NSClassFromString(@"ML3Track");
     if (!handle || !library || !track ||
@@ -1864,13 +1993,14 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
                 return MovieFailure([@"系统缺少属性 " stringByAppendingString:symbol]);
             properties[*key] = values[suffix];
         }
-        NSSet *before = ExistingMovieIDs();
+        NSSet *before = ExistingMediaIDs();
         if (!before) return MovieFailure(@"无法读取导入前的媒体库");
         NSDictionary *identity = MovieIdentity(queuedPath, fileName ?: title, token) ?: @{@"fileName": title};
         NSString *dir = @"/var/mobile/Media/iTunes_Control/Music/F00";
         NSString *path = [dir stringByAppendingPathComponent:token];
         id db = [library sharedLibrary];
         if (!db) return MovieFailure(@"无法打开系统媒体库");
+        ApplyMovieClass(handle, db, properties);
         NSError *error = nil;
         if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:&error] ||
             ![fm moveItemAtPath:queuedPath toPath:path error:&error])
@@ -1882,7 +2012,18 @@ static NSDictionary *SaveVideoToVideosApp(NSString *filePath, NSString *fileName
         NSNumber *pid = @((unsigned long long)[item persistentID]);
         if (!pid.unsignedLongLongValue || [before containsObject:pid])
             return MovieFailure(@"系统未分配新影片 ID，请核对视频 App");
-        return VerifyMovie(before, title, token, seconds, identity, pid);
+        AppendLog([NSString stringWithFormat:@"ML3 created token=%@ pid=%@", token, pid]);
+        if (![@{@"pid":pid, @"path":path} writeToFile:LastTrackPath() atomically:YES])
+            AppendLog(@"ML3 restart audit unavailable");
+        NSDictionary *row = ReadTrack(handle, db, pid);
+        LogTrack(@"readback", pid, row, path);
+        if (MovieMethod(class_getInstanceMethod(library, @selector(notifyLibraryImportDidFinish)), 'v', 0)) {
+            @try {
+                [(id<LocalMovieAPI>)db notifyLibraryImportDidFinish];
+                AppendLog(@"ML3 notifyLibraryImportDidFinish returned");
+            } @catch (NSException *e) { AppendLog([@"ML3 notify failed " stringByAppendingString:e.name]); }
+        } else AppendLog(@"ML3 notifyLibraryImportDidFinish unavailable");
+        return VerifyMovie(before, title, token, seconds, identity, pid, handle, db, path);
     } @catch (NSException *exception) {
         return MovieFailure([@"ML3 导入异常 " stringByAppendingString:exception.name]);
     } @finally {
@@ -4293,7 +4434,7 @@ static BOOL ParseByteRange(NSString *rangeHeader, off_t totalSize, off_t *outSta
         PostStateSync(0);
         return;
     }
-    dispatch_async(MediaImportSerialQueue(), ^{ @autoreleasepool { AuditMovies(); } });
+    dispatch_async(MediaImportSerialQueue(), ^{ @autoreleasepool { AuditMovies(); AuditLastTrack(); } });
     PostStateSync(((uint64_t)getpid() << 16) | (uint16_t)self.boundPort);
 }
 

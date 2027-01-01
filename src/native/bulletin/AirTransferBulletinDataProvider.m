@@ -749,7 +749,6 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
 }
 
 - (id)clearedInfoForBulletins:(NSSet *)bulletins lastClearedInfo:(id)lastClearedInfo {
-    (void)lastClearedInfo;
     NSMutableSet *clearedIds = [NSMutableSet set];
     SEL ridSel = NSSelectorFromString(@"recordID");
     SEL bidSel = NSSelectorFromString(@"bulletinID");
@@ -786,6 +785,8 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
         [self.recordsLock unlock];
     }
 
+    // Clearing one video must not hide the entire earlier history on reload.
+    if ([self.appSectionID isEqualToString:kVideosSectionID]) return lastClearedInfo;
     return [NSDate date];
 }
 
@@ -820,17 +821,20 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
     }
 
     EnsureBulletinBoardLoaded();
-    // Use the existing SpringBoard banner path for Videos. A loaded Photos
-    // plugin alone does not establish that the secondary provider is live.
+    BOOL shown = NO;
     if ([self.appSectionID isEqualToString:kVideosSectionID]) {
         Class presenter = objc_getClass("AirTransferBannerPresenter");
         SEL show = NSSelectorFromString(@"showRequest:section:");
-        if ([presenter respondsToSelector:show] &&
-            ((BOOL (*)(id, SEL, id, id))[presenter methodForSelector:show])(presenter, show, req, self.appSectionID)) {
-            BBPluginLog(@"Videos banner handed to SpringBoard");
+        shown = [presenter respondsToSelector:show] &&
+            ((BOOL (*)(id, SEL, id, id))[presenter methodForSelector:show])(presenter, show, req, self.appSectionID);
+        SEL publish = NSSelectorFromString(@"publishRequest:destinations:");
+        if ([presenter respondsToSelector:publish] &&
+            ((BOOL (*)(id, SEL, id, unsigned long long))[presenter methodForSelector:publish])(
+                presenter, publish, req, shown ? 1ULL : 15ULL)) {
+            BBPluginLog(@"Videos record submitted to BBServer");
             return;
         }
-        BBPluginLog(@"Videos banner controller unavailable, using provider");
+        BBPluginLog(@"BBServer unavailable, publishing Videos through provider");
     }
     // Videos has no principal provider in the plugin plist. Request explicit
     // destinations when available, preserving the Photos default path.
@@ -839,7 +843,7 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
         void *dest = dlsym(RTLD_DEFAULT, "BBDataProviderAddBulletinForDestinations");
         if (!dest) dest = dlsym(RTLD_DEFAULT, "_BBDataProviderAddBulletinForDestinations");
         if (dest) {
-            ((BBDataProviderAddBulletinForDestinationsFn)dest)(self, req, 15ULL);
+            ((BBDataProviderAddBulletinForDestinationsFn)dest)(self, req, shown ? 1ULL : 15ULL);
             BBPluginLog([NSString stringWithFormat:@"Published [%@] bulletin with explicit destinations", self.appSectionID]);
             return;
         }

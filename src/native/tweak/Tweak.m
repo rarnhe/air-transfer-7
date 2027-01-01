@@ -36,6 +36,7 @@ static const char *kNotifyTweakActive = "com.local.airtransfer7.tweak";
 static const char *kNotifyUploadComplete = "com.local.airtransfer7.notify";
 static const char *kNotifyVideosOpen = "com.local.airtransfer7.videos.open";
 static int gBadgePort = 0;
+static BOOL gStopPending = NO;
 static __weak id gTransferView;
 static NSString *const kAppBundlePath = @"/Applications/AirTransfer7.app";
 static NSString *const kBaseDirPath = @"/var/mobile/Library/AirTransfer7";
@@ -265,6 +266,7 @@ static void WriteDiskState(uint64_t state) {
 }
 
 static BOOL ReadToggleState(void) {
+    if (gStopPending) return NO;
     uint64_t toggleState = 0;
     uint64_t syncState = 0;
     BOOL hasToggle = NO;
@@ -363,7 +365,9 @@ static void ReloadIconObject(id icon) {
         SEL update = NSSelectorFromString(@"updateBadge");
         if ([view respondsToSelector:changed]) {
             ((void (*)(id, SEL, id))[view methodForSelector:changed])(view, changed, [view icon]);
-        } else if ([view respondsToSelector:update]) {
+        }
+        if (![view respondsToSelector:update]) update = NSSelectorFromString(@"_updateBadge");
+        if ([view respondsToSelector:update]) {
             ((void (*)(id, SEL))[view methodForSelector:update])(view, update);
         }
     });
@@ -404,6 +408,8 @@ static int LivePort(void) {
 
 static void RefreshPort(void) {
     int port = LivePort();
+    // A scheduled monitor tick can still see the previous PID:port until stop is acknowledged.
+    if (gStopPending) port = 0;
     if (port == gBadgePort) return;
     gBadgePort = port;
     ReloadTransferIconFromModel();
@@ -583,6 +589,7 @@ static void HandleAirTransferTweak(id icon) {
     uint64_t currentState = ReadToggleState() ? 1 : 0;
     uint64_t nextState = (currentState == 0) ? 1 : 0;
 
+    gStopPending = (nextState == 0);
     if (nextState == 0) gBadgePort = 0;
     WriteDiskState(nextState);
     if (gToggleToken != NOTIFY_TOKEN_INVALID) {
@@ -1006,9 +1013,34 @@ static void hook_BBLocalStore_loadAll(id self, SEL _cmd) {
 // The plugin and tweak share SpringBoard's process. Keep one queue consumer.
 @interface AirTransferBannerPresenter : NSObject
 + (BOOL)showRequest:(id)req section:(NSString *)targetSectionID;
++ (BOOL)publishRequest:(id)req destinations:(unsigned long long)destinations;
 @end
 
 @implementation AirTransferBannerPresenter
+// A banner is transient. Publish the same record to the list without a second alert.
++ (BOOL)publishRequest:(id)req destinations:(unsigned long long)destinations {
+    id server = gBBServer;
+    SEL full = NSSelectorFromString(@"publishBulletin:destinations:alwaysToLockScreen:");
+    SEL simple = NSSelectorFromString(@"publishBulletin:destinations:");
+    BOOL useFull = [server respondsToSelector:full];
+    if (!req || (!useFull && ![server respondsToSelector:simple])) return NO;
+    __unsafe_unretained dispatch_queue_t *ptr = (__unsafe_unretained dispatch_queue_t *)dlsym(RTLD_DEFAULT, "__BBServerQueue");
+    dispatch_queue_t queue = ptr ? *ptr : nil;
+    void (^publish)(void) = ^{
+        if (useFull) {
+            ((void (*)(id, SEL, id, unsigned long long, BOOL))[server methodForSelector:full])(
+                server, full, req, destinations, NO);
+        } else {
+            ((void (*)(id, SEL, id, unsigned long long))[server methodForSelector:simple])(
+                server, simple, req, destinations);
+        }
+        TweakAppendLog([NSString stringWithFormat:@"BBServer published destinations=%llu", destinations]);
+    };
+    if (queue) dispatch_async(queue, publish);
+    else publish();
+    return YES;
+}
+
 + (BOOL)showRequest:(id)req section:(NSString *)targetSectionID {
     if (!req || ![NSThread isMainThread]) return NO;
     Class bannerClass = objc_getClass("SBBulletinBannerController");
@@ -1138,40 +1170,8 @@ static void PresentSystemUploadNotification(NSString *target, NSString *title, N
                 }
             }
 
-            if (isVideos && [AirTransferBannerPresenter showRequest:req section:targetSectionID]) return;
-            if (gBBServer) {
-                SEL pubLS = NSSelectorFromString(@"publishBulletin:destinations:alwaysToLockScreen:");
-                SEL pubPlain = NSSelectorFromString(@"publishBulletin:destinations:");
-                __unsafe_unretained dispatch_queue_t *queuePtr = (__unsafe_unretained dispatch_queue_t *)dlsym(RTLD_DEFAULT, "__BBServerQueue");
-                dispatch_queue_t bbQueue = (queuePtr && *queuePtr) ? *queuePtr : nil;
-                if ([gBBServer respondsToSelector:pubLS]) {
-                    void (^pubBlock)(void) = ^{
-                        ((void (*)(id, SEL, id, unsigned long long, BOOL))[gBBServer methodForSelector:pubLS])(
-                            gBBServer, pubLS, req, 15ULL, NO);
-                    };
-                    if (bbQueue) {
-                        dispatch_async(bbQueue, pubBlock);
-                    } else {
-                        pubBlock();
-                    }
-                    TweakAppendLog([NSString stringWithFormat:@"Published [%@] fallback bulletin via BBServer (alwaysToLockScreen:)", targetSectionID]);
-                    return;
-                }
-                if ([gBBServer respondsToSelector:pubPlain]) {
-                    void (^pubBlock)(void) = ^{
-                        ((void (*)(id, SEL, id, unsigned long long))[gBBServer methodForSelector:pubPlain])(
-                            gBBServer, pubPlain, req, 15ULL);
-                    };
-                    if (bbQueue) {
-                        dispatch_async(bbQueue, pubBlock);
-                    } else {
-                        pubBlock();
-                    }
-                    TweakAppendLog([NSString stringWithFormat:@"Published [%@] fallback bulletin via BBServer (publishBulletin:destinations:)", targetSectionID]);
-                    return;
-                }
-            }
-
+            BOOL shown = isVideos && [AirTransferBannerPresenter showRequest:req section:targetSectionID];
+            if ([AirTransferBannerPresenter publishRequest:req destinations:(shown ? 1ULL : 15ULL)] || shown) return;
             if (!isVideos && [AirTransferBannerPresenter showRequest:req section:targetSectionID]) return;
         }
     }
@@ -1236,9 +1236,11 @@ static void AirTransferTweakInit(void) {
     dispatch_async(dispatch_get_main_queue(), ^{ MonitorDaemon(); });
     notify_register_dispatch(kNotifyStateSync, &gStateWatchToken, dispatch_get_main_queue(), ^(int token) {
         uint64_t syncVal = 0;
-        if (notify_get_state(token, &syncVal) == NOTIFY_STATUS_OK && gToggleToken != NOTIFY_TOKEN_INVALID) {
+        if (notify_get_state(token, &syncVal) == NOTIFY_STATUS_OK) {
+            if (syncVal == 0) gStopPending = NO;
+            if (gStopPending) return;
             gDidInitializeFromDisk = YES;
-            notify_set_state(gToggleToken, syncVal != 0 ? 1 : 0);
+            if (gToggleToken != NOTIFY_TOKEN_INVALID) notify_set_state(gToggleToken, syncVal != 0 ? 1 : 0);
         }
         MonitorDaemon();
         ReloadTransferIconFromModel();

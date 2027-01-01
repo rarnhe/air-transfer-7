@@ -11,6 +11,8 @@ const launch = native(app.daemonLabel + '.plist');
 const daemon = native('daemon/main.m');
 const tweak = native('tweak/Tweak.m');
 const pack = read('script/package-ios.sh');
+assert.equal(app.displayName, "Air Transfer");
+assert.equal(info.match(/<key>CFBundleDisplayName<\/key>\s*<string>([^<]+)<\/string>/)?.[1], app.displayName);
 for (const value of [app.name, app.displayName, app.version, app.bundleId, app.minIosVersion]) {
   assert(info.includes('<string>' + value + '</string>'), value);
 }

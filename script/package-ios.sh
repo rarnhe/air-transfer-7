@@ -117,6 +117,7 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
 cp -R "$project/src/native/." "$work/"
+cp -R "$project/Resources" "$work/Resources"
 cd "$work"
 
 # Strip any CRLF line endings from Windows git checkouts so GNU Make & plists never fail

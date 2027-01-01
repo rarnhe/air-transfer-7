@@ -740,8 +740,8 @@ static void ShowFallbackBannerNotice(NSString *title, NSString *message) {
     });
 }
 
-static void RegisterSingleBulletinProvider(id provider, NSString *label) {
-    if (!provider) return;
+static BOOL RegisterSingleBulletinProvider(id provider, NSString *label) {
+    if (!provider) return NO;
 
     if (gBBLocalStore) {
         SEL addMigSel = NSSelectorFromString(@"addDataProvider:performMigration:");
@@ -750,13 +750,13 @@ static void RegisterSingleBulletinProvider(id provider, NSString *label) {
             ((void (*)(id, SEL, id, BOOL))[gBBLocalStore methodForSelector:addMigSel])(
                 gBBLocalStore, addMigSel, provider, NO);
             TweakAppendLog([NSString stringWithFormat:@"Registered %@ via BBLocalDataProviderStore (performMigration:NO)", label]);
-            return;
+            return YES;
         }
         if ([gBBLocalStore respondsToSelector:addSel]) {
             ((void (*)(id, SEL, id))[gBBLocalStore methodForSelector:addSel])(
                 gBBLocalStore, addSel, provider);
             TweakAppendLog([NSString stringWithFormat:@"Registered %@ via BBLocalDataProviderStore (addDataProvider:)", label]);
-            return;
+            return YES;
         }
     }
 
@@ -775,9 +775,10 @@ static void RegisterSingleBulletinProvider(id provider, NSString *label) {
             } else {
                 regBlock();
             }
-            return;
+            return YES;
         }
     }
+    return NO;
 }
 
 static void EnsureSectionEnabledInBBServer(NSString *sectionID, NSString *displayName) {
@@ -932,7 +933,6 @@ static void EnsureBulletinDataProviderRegistered(void) {
     }
 
     if (!gDidRegisterVideosProvider) {
-        gDidRegisterVideosProvider = YES;
         Class videosClass = objc_getClass("AirTransferVideosBulletinProvider");
         if (videosClass) {
             SEL sharedSel = NSSelectorFromString(@"sharedProvider");
@@ -942,7 +942,7 @@ static void EnsureBulletinDataProviderRegistered(void) {
                 gVideosDataProvider = [[videosClass alloc] init];
             }
             if (gVideosDataProvider) {
-                RegisterSingleBulletinProvider(gVideosDataProvider, @"AirTransferVideosBulletinProvider (com.apple.videos)");
+                gDidRegisterVideosProvider = RegisterSingleBulletinProvider(gVideosDataProvider, @"AirTransferVideosBulletinProvider (com.apple.videos)");
             }
         }
     }
@@ -1223,6 +1223,9 @@ static void AirTransferTweakInit(void) {
 
     notify_register_dispatch(kNotifyUploadComplete, &gUploadNotifyWatchToken, dispatch_get_main_queue(), ^(int token) {
         (void)token;
+        if (!gDidRegisterVideosProvider) {
+            EnsureBulletinDataProviderRegistered();
+        }
         // Let AirTransferBulletin.bundle exclusively consume notify_queue when active
         if (IsBulletinPluginActive()) {
             return;

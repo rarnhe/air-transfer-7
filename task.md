@@ -49,7 +49,7 @@ windows11-ios7-transfer/
 1. **目录深度约束**：`src/` 下仅允许 `adapter/`、`port/`、`shared/`、`host/` 四个目录，目录内直接放置 `.ts`（及 `host/wsh_legacy.js`）文件，不建立子文件夹。
 2. **命名约束**：`adapter/`、`port/`、`shared/` 中的文件名按功能命名（如 `album.ts`、`transfer.ts`、`pairing.ts`、`photos.ts`），不按技术名称命名（如 `http.ts`、`ssh.ts`、`fs.ts`）。
 3. **`src/host/` 文件约束**：严格限定为 `node.ts`、`ios7.ts`、`wsh.ts`、`wsh_legacy.js` 共 4 个文件（需清理现有分支中多余的 `ios7-legacy.js`）。
-4. **原生代码位置**：现有分支中的 `src/native/` 包含 Objective-C 源码与 `Resources/` 子目录，为满足 `src/` 内仅保留 `adapter`、`port`、`shared`、`host` 且无更深层文件夹的要求，后续实施时将原生工程迁移至根目录 `native/` 下。
+4. **原生代码位置**：现有分支中的 `src/native/` 包含 Objective-C 源码，应用资源位于根目录 `Resources/`，为满足 `src/` 内仅保留 `adapter`、`port`、`shared`、`host` 且无更深层文件夹的要求，后续实施时将原生工程迁移至根目录 `native/` 下。
 
 ---
 

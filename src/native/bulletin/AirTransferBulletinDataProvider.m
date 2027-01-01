@@ -820,25 +820,21 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
     }
 
     EnsureBulletinBoardLoaded();
+    // Videos has no principal provider in the plugin plist. Request explicit
+    // destinations when available, preserving the Photos default path.
     void *addSym = dlsym(RTLD_DEFAULT, "BBDataProviderAddBulletin");
+    if (!addSym || [self.appSectionID isEqualToString:kVideosSectionID]) {
+        void *dest = dlsym(RTLD_DEFAULT, "BBDataProviderAddBulletinForDestinations");
+        if (!dest) dest = dlsym(RTLD_DEFAULT, "_BBDataProviderAddBulletinForDestinations");
+        if (dest) {
+            ((BBDataProviderAddBulletinForDestinationsFn)dest)(self, req, 15ULL);
+            BBPluginLog([NSString stringWithFormat:@"Published [%@] bulletin with explicit destinations", self.appSectionID]);
+            return;
+        }
+    }
     if (addSym) {
         ((BBDataProviderAddBulletinFn)addSym)(self, req);
-        BBPluginLog([NSString stringWithFormat:@"Published [%@] bulletin via BBDataProviderAddBulletin: %@ - %@",
-                     self.appSectionID, rec[@"title"], rec[@"message"]]);
-        return;
-    }
-    void *addDestSym = dlsym(RTLD_DEFAULT, "BBDataProviderAddBulletinForDestinations");
-    if (addDestSym) {
-        ((BBDataProviderAddBulletinForDestinationsFn)addDestSym)(self, req, 15ULL);
-        BBPluginLog([NSString stringWithFormat:@"Published [%@] bulletin via BBDataProviderAddBulletinForDestinations: %@ - %@",
-                     self.appSectionID, rec[@"title"], rec[@"message"]]);
-        return;
-    }
-    void *privAddDestSym = dlsym(RTLD_DEFAULT, "_BBDataProviderAddBulletinForDestinations");
-    if (privAddDestSym) {
-        ((BBDataProviderAddBulletinForDestinationsFn)privAddDestSym)(self, req, 15ULL);
-        BBPluginLog([NSString stringWithFormat:@"Published [%@] bulletin via _BBDataProviderAddBulletinForDestinations: %@ - %@",
-                     self.appSectionID, rec[@"title"], rec[@"message"]]);
+        BBPluginLog([NSString stringWithFormat:@"Published [%@] bulletin via BBDataProviderAddBulletin", self.appSectionID]);
         return;
     }
     BBPluginLog(@"No BBDataProviderAddBulletin symbol found");

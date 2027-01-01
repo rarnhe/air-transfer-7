@@ -6,11 +6,15 @@ import vm from 'node:vm';
 const read = (path: string) => readFileSync(path,'utf8');
 const app = JSON.parse(read('app.manifest.json'));
 const native = (name: string) => read('src/native/' + name);
-const info = native('Resources/Info.plist');
+const info = read('Resources/Info.plist');
 const launch = native(app.daemonLabel + '.plist');
 const daemon = native('daemon/main.m');
 const tweak = native('tweak/Tweak.m');
 const pack = read('script/package-ios.sh');
+assert(pack.includes('cp -R "$project/Resources" "$work/Resources"'));
+const bulletin = native('bulletin/AirTransferBulletinDataProvider.m');
+assert(bulletin.includes('[self.appSectionID isEqualToString:kVideosSectionID]'));
+assert(tweak.includes('gDidRegisterVideosProvider = RegisterSingleBulletinProvider(gVideosDataProvider'));
 assert.equal(app.displayName, "Air Transfer");
 assert.equal(info.match(/<key>CFBundleDisplayName<\/key>\s*<string>([^<]+)<\/string>/)?.[1], app.displayName);
 for (const value of [app.name, app.displayName, app.version, app.bundleId, app.minIosVersion]) {
@@ -111,7 +115,9 @@ function exercise(result: string) {
     meta:{host:'ios7'}, clearUploadStallTimer(){},clearTimeout(){},el(){return {};},
     fetchFileList(){},fetchSyncedAlbums(){},
     updateUploadPanel(text:string){panels.push(text);},
-    notifyIos7UploadComplete(title:string){notifications.push(title);},
+    notifyIos7UploadComplete(title:string, _body:string, _album:string, target:string, video:string){
+      notifications.push([title,target,video].join('|'));
+    },
     setTimeout(fn:Function){ticks.push(fn);return ticks.length;},
     XMLHttpRequest: class {
       status=200;
@@ -133,7 +139,7 @@ function exercise(result: string) {
   ticks.shift()!();
   assert.equal(notifications.length,0);
   while (ticks.length && polls < 10) ticks.shift()!();
-  assert.deepEqual(notifications,result==='success'?['视频']:result==='fallback'?['照片']:[]);
+  assert.deepEqual(notifications,result==='success'?['视频|videos|demo.mp4']:result==='fallback'?['照片|photos|']:[]);
   if(result==='wrong') assert.match(panels.at(-1)!,/无法确认/);
   if(result==='failed') assert.match(panels.at(-1)!,/失败 1/);
 }

@@ -820,6 +820,18 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
     }
 
     EnsureBulletinBoardLoaded();
+    // Use the existing SpringBoard banner path for Videos. A loaded Photos
+    // plugin alone does not establish that the secondary provider is live.
+    if ([self.appSectionID isEqualToString:kVideosSectionID]) {
+        Class presenter = objc_getClass("AirTransferBannerPresenter");
+        SEL show = NSSelectorFromString(@"showRequest:section:");
+        if ([presenter respondsToSelector:show] &&
+            ((BOOL (*)(id, SEL, id, id))[presenter methodForSelector:show])(presenter, show, req, self.appSectionID)) {
+            BBPluginLog(@"Videos banner handed to SpringBoard");
+            return;
+        }
+        BBPluginLog(@"Videos banner controller unavailable, using provider");
+    }
     // Videos has no principal provider in the plugin plist. Request explicit
     // destinations when available, preserving the Photos default path.
     void *addSym = dlsym(RTLD_DEFAULT, "BBDataProviderAddBulletin");

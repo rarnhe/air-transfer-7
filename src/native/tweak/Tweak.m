@@ -36,6 +36,7 @@ static const char *kNotifyTweakActive = "com.local.airtransfer7.tweak";
 static const char *kNotifyUploadComplete = "com.local.airtransfer7.notify";
 static const char *kNotifyVideosOpen = "com.local.airtransfer7.videos.open";
 static int gBadgePort = 0;
+static __weak id gTransferView;
 static NSString *const kAppBundlePath = @"/Applications/AirTransfer7.app";
 static NSString *const kBaseDirPath = @"/var/mobile/Library/AirTransfer7";
 static NSString *const kStateFilePath = @"/var/mobile/Library/AirTransfer7/.state";
@@ -354,6 +355,17 @@ static void ReloadIconObject(id icon) {
         } else if ([icon respondsToSelector:@selector(reloadIconImage)]) {
             [icon reloadIconImage];
         }
+
+        // Image reload alone may leave the old badge on a reused home-screen view.
+        id view = gTransferView;
+        if (![view respondsToSelector:@selector(icon)] || !IsTransferIcon([view icon])) return;
+        SEL changed = NSSelectorFromString(@"iconBadgeChanged:");
+        SEL update = NSSelectorFromString(@"updateBadge");
+        if ([view respondsToSelector:changed]) {
+            ((void (*)(id, SEL, id))[view methodForSelector:changed])(view, changed, [view icon]);
+        } else if ([view respondsToSelector:update]) {
+            ((void (*)(id, SEL))[view methodForSelector:update])(view, update);
+        }
     });
 }
 
@@ -571,6 +583,7 @@ static void HandleAirTransferTweak(id icon) {
     uint64_t currentState = ReadToggleState() ? 1 : 0;
     uint64_t nextState = (currentState == 0) ? 1 : 0;
 
+    if (nextState == 0) gBadgePort = 0;
     WriteDiskState(nextState);
     if (gToggleToken != NOTIFY_TOKEN_INVALID) {
         notify_set_state(gToggleToken, nextState);
@@ -620,8 +633,8 @@ static void hook_SBApplicationIcon_launchFromLocationContext(id self, SEL _cmd, 
 }
 
 static id hook_SBApplicationIcon_badgeNumberOrString(id self, SEL _cmd) {
-    // Keep the working NSString path and leave the system's stored badge intact.
-    if (gBadgePort > 0 && IsTransferIcon(self)) {
+    if (IsTransferIcon(self)) {
+        if (gBadgePort <= 0) return nil;
         return [NSString stringWithFormat:@"%d", gBadgePort];
     }
     return orig_SBApplicationIcon_badgeNumberOrString
@@ -634,6 +647,7 @@ static void hook_SBIconController_iconTapped(id self, SEL _cmd, id iconView) {
     if (!editing && iconView && [iconView respondsToSelector:@selector(icon)]) {
         id icon = [iconView icon];
         if (IsTransferIcon(icon)) {
+            gTransferView = iconView;
             if ([iconView respondsToSelector:@selector(setHighlighted:)]) {
                 [iconView setHighlighted:NO];
             }
@@ -989,6 +1003,47 @@ static void hook_BBLocalStore_loadAll(id self, SEL _cmd) {
     });
 }
 
+// The plugin and tweak share SpringBoard's process. Keep one queue consumer.
+@interface AirTransferBannerPresenter : NSObject
++ (BOOL)showRequest:(id)req section:(NSString *)targetSectionID;
+@end
+
+@implementation AirTransferBannerPresenter
++ (BOOL)showRequest:(id)req section:(NSString *)targetSectionID {
+    if (!req || ![NSThread isMainThread]) return NO;
+    Class bannerClass = objc_getClass("SBBulletinBannerController");
+    if (bannerClass) {
+        id ctrl = nil;
+        SEL sharedIfExistsSel = NSSelectorFromString(@"sharedInstanceIfExists");
+        SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+        if ([bannerClass respondsToSelector:sharedIfExistsSel]) {
+            ctrl = ((id (*)(id, SEL))[bannerClass methodForSelector:sharedIfExistsSel])(bannerClass, sharedIfExistsSel);
+        }
+        if (!ctrl && [bannerClass respondsToSelector:sharedSel]) {
+            ctrl = ((id (*)(id, SEL))[bannerClass methodForSelector:sharedSel])(bannerClass, sharedSel);
+        }
+
+        if (ctrl) {
+            SEL addSel3 = NSSelectorFromString(@"observer:addBulletin:forFeed:");
+            SEL addSel5 = NSSelectorFromString(@"observer:addBulletin:forFeed:playLightsAndSirens:withReply:");
+            if ([ctrl respondsToSelector:addSel3]) {
+                ((void (*)(id, SEL, id, id, unsigned long long))[ctrl methodForSelector:addSel3])(ctrl, addSel3, nil, req, 2ULL);
+                AudioServicesPlaySystemSound(1007);
+                TweakAppendLog([NSString stringWithFormat:@"Delivered [%@] banner via SBBulletinBannerController (forFeed:)", targetSectionID]);
+                return YES;
+            }
+            if ([ctrl respondsToSelector:addSel5]) {
+                ((void (*)(id, SEL, id, id, unsigned long long, BOOL, id))[ctrl methodForSelector:addSel5])(ctrl, addSel5, nil, req, 2ULL, YES, nil);
+                AudioServicesPlaySystemSound(1007);
+                TweakAppendLog([NSString stringWithFormat:@"Delivered [%@] banner via SBBulletinBannerController (playLightsAndSirens:)", targetSectionID]);
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+@end
+
 static void PresentSystemUploadNotification(NSString *target, NSString *title, NSString *message, NSString *album, NSString *video) {
     NSString *safeMsg = (message && message.length > 0) ? message : @"";
     if (safeMsg.length == 0) return;
@@ -1005,7 +1060,6 @@ static void PresentSystemUploadNotification(NSString *target, NSString *title, N
 
     dlopen("/System/Library/PrivateFrameworks/BulletinBoard.framework/BulletinBoard", RTLD_LAZY);
     Class reqClass = objc_getClass("BBBulletinRequest");
-    Class bannerClass = objc_getClass("SBBulletinBannerController");
     Class soundClass = objc_getClass("BBSound");
 
     if (reqClass) {
@@ -1084,6 +1138,7 @@ static void PresentSystemUploadNotification(NSString *target, NSString *title, N
                 }
             }
 
+            if (isVideos && [AirTransferBannerPresenter showRequest:req section:targetSectionID]) return;
             if (gBBServer) {
                 SEL pubLS = NSSelectorFromString(@"publishBulletin:destinations:alwaysToLockScreen:");
                 SEL pubPlain = NSSelectorFromString(@"publishBulletin:destinations:");
@@ -1117,34 +1172,7 @@ static void PresentSystemUploadNotification(NSString *target, NSString *title, N
                 }
             }
 
-            if (bannerClass) {
-                id ctrl = nil;
-                SEL sharedIfExistsSel = NSSelectorFromString(@"sharedInstanceIfExists");
-                SEL sharedSel = NSSelectorFromString(@"sharedInstance");
-                if ([bannerClass respondsToSelector:sharedIfExistsSel]) {
-                    ctrl = ((id (*)(id, SEL))[bannerClass methodForSelector:sharedIfExistsSel])(bannerClass, sharedIfExistsSel);
-                }
-                if (!ctrl && [bannerClass respondsToSelector:sharedSel]) {
-                    ctrl = ((id (*)(id, SEL))[bannerClass methodForSelector:sharedSel])(bannerClass, sharedSel);
-                }
-
-                if (ctrl) {
-                    SEL addSel3 = NSSelectorFromString(@"observer:addBulletin:forFeed:");
-                    SEL addSel5 = NSSelectorFromString(@"observer:addBulletin:forFeed:playLightsAndSirens:withReply:");
-                    if ([ctrl respondsToSelector:addSel3]) {
-                        ((void (*)(id, SEL, id, id, unsigned long long))[ctrl methodForSelector:addSel3])(ctrl, addSel3, nil, req, 2ULL);
-                        AudioServicesPlaySystemSound(1007);
-                        TweakAppendLog([NSString stringWithFormat:@"Delivered [%@] banner fallback via SBBulletinBannerController (forFeed:)", targetSectionID]);
-                        return;
-                    }
-                    if ([ctrl respondsToSelector:addSel5]) {
-                        ((void (*)(id, SEL, id, id, unsigned long long, BOOL, id))[ctrl methodForSelector:addSel5])(ctrl, addSel5, nil, req, 2ULL, YES, nil);
-                        AudioServicesPlaySystemSound(1007);
-                        TweakAppendLog([NSString stringWithFormat:@"Delivered [%@] banner fallback via SBBulletinBannerController (playLightsAndSirens:)", targetSectionID]);
-                        return;
-                    }
-                }
-            }
+            if (!isVideos && [AirTransferBannerPresenter showRequest:req section:targetSectionID]) return;
         }
     }
 

@@ -9,7 +9,7 @@
 3. 提交登记后最多等待 120 秒。两次读到同一新增媒体 ID、匹配的标题和时长、可用资源 URL 才确认成功，不要求封面。若超时，请先核对视频 App，避免重复导入。失败时不回退到商店或照片库。
 4. 关闭共享、重启设备和 iTunes 同步后分别复查标题、片长及“相关内容”是否消失。再次启动服务时在 `/var/mobile/Library/AirTransfer7/daemon.log` 查看 Movie audit。用 token 关联原始文件名、persistentID 和当前标题。最近 128 条已确认记录保存在同目录的 `verified-videos.plist`。该记录含个人媒体标题，分享日志前请脱敏。已有视频不会自动改名或补封面。
 
-角标由 SpringBoard 原生绘制。服务运行时以十进制字符串显示实际监听端口（默认 8787）。停止服务后，Air Transfer 清空端口角标，其他应用仍使用系统角标。视频入库确认后，SpringBoard 显示横幅，同时将同一条记录发布到通知中心。验收时连续上传两个不同的视频，等横幅消失后下拉通知中心，清除其中一条，确认另一条仍在。关闭共享后等待至少 3 秒，确认端口角标没有重新出现。修改原生代码后请重新构建并安装同一版本的插件，重启 SpringBoard 后再验证。
+角标由 SpringBoard 原生绘制。服务运行时以十进制字符串显示实际监听端口（默认 8787）。停止服务后，Air Transfer 清空端口角标，其他应用仍使用系统角标。照片和视频各用一个 BulletinBoard 插件，按目标应用分别读取上传记录。两者共用同一套发布和清除逻辑，横幅和通知中心由系统处理。验收时连续上传两个不同的视频，等横幅消失后下拉通知中心，清除其中一条，确认另一条仍在。关闭共享后等待至少 3 秒，确认端口角标没有重新出现。修改原生代码后请重新构建并安装同一版本的插件，确认 `/System/Library/BulletinBoardPlugins/` 下有 `AirTransferBulletin.bundle` 和 `AirTransferVideosBulletin.bundle`，重启 SpringBoard 后再验证。
 
 ### ML3 真机验证
 
@@ -126,7 +126,7 @@ AirTransfer7/
 │       ├── tweak/Tweak.m       #   2. SpringBoard 拦截 AirTransfer7 点击，更新 AirTransfer7 端口角标
 │       ├── daemon/main.m       #   3. airtransfer7d：无 UIKit 后台守护进程（Keep-Alive 流式 HTTP、ImageIO 缩略图缓存、串行 JSC、FIFO 入库）
 │       ├── photos/AirTransferPhotos.m # 4. AirTransferPhotos.dylib：assetsd 独立同步相簿事务、照片 App 相簿深链与视频 App 定向播放
-│       └── bulletin/AirTransferBulletinDataProvider.m # 5. AirTransferBulletin.bundle：原生「照片/视频」双 Section 持久通知与 defaultAction 跳转
+│       └── bulletin/AirTransferBulletinDataProvider.m # 5. AirTransferBulletin.bundle 和 AirTransferVideosBulletin.bundle 共用的 持久通知与 defaultAction 跳转
 └── tests/                      # 架构约束校验、Node 读写集成测试、生命周期测试与 iOS 7/WSH 双沙箱端到端测试
 ```
 
@@ -148,7 +148,7 @@ AirTransfer7/
 |  - AirTransfer7.app + AirTransferTweak.dylib                                  |
 |      点击 AirTransfer7 → SpringBoard 切换 daemon                            |
 |      成功监听 → AirTransfer7 显示端口，Safari 打开本地控制页                    |
-|  - AirTransferBulletin.bundle (双原生 BBDataProvider):                     |
+|  - AirTransferBulletin.bundle + AirTransferVideosBulletin.bundle:                     |
 |      以系统「照片」(com.apple.mobileslideshow) 与「视频」(com.apple.videos)|
 |      身份发出原生图标持久通知，绑定 defaultAction 直达对应相簿或指定影片   |
 +------------------------------------+------------------------------------+
@@ -244,7 +244,7 @@ dpkg -i /var/mobile/com.local.airtransfer7_1.0.0_iphoneos-arm.deb
 - 自动卸载并清理旧版 `com.local.jscdaemon.plist` 与 `/usr/local/bin/jsc_daemon`，确保升级覆盖无端口冲突；
 - 部署可见的桌面开关 AirTransfer7.app。升级时请同步更新 IPA 和 DEB。
 - 部署守护进程 `/usr/local/bin/airtransfer7d` 与 `/Library/LaunchDaemons/com.airtransfer7.daemon.plist`（以 `mobile` 用户运行），并向系统 `TCC.db` 预授权 `kTCCServicePhotos` 相册访问权限；
-- 部署 MobileSubstrate 插件 `AirTransferTweak.dylib`（接收切换请求并显示端口）、`AirTransferPhotos.dylib`（独立同步相簿事务与深链跳转）及 `AirTransferBulletin.bundle`（通知中心持久通知）；
+- 部署 MobileSubstrate 插件 `AirTransferTweak.dylib`（接收切换请求并显示端口）、`AirTransferPhotos.dylib`（独立同步相簿事务与深链跳转）及 `AirTransferBulletin.bundle`、`AirTransferVideosBulletin.bundle`（通知中心持久通知）；
 - 初始化运行目录 `/var/mobile/Library/AirTransfer7/`（含 `inbox/`、`video_queue/`、`cache/`）并部署 `/var/mobile/Library/AirTransfer7/bundle.js`，加载 `airtransfer7d` 并平滑重启 `assetsd` / `SpringBoard` 使插件生效。
 
 > 若使用 `dist/AirTransfer7.ipa` 解压/安装，`Payload/AirTransfer7.app/daemon/` 内同样完整附带了 `airtransfer7d`、各插件组件、`bundle.js` 与一键部署脚本 `install.sh`（在越狱终端以 `root` 运行 `sh install.sh` 即可完成同等部署）。
@@ -353,7 +353,7 @@ dpkg -i /var/mobile/com.local.airtransfer7_1.0.0_iphoneos-arm.deb
 | Darwin 通知与状态通道 | `com.local.airtransfer7.{toggle,start,stop,state,tweak,notify,bbplugin,photos.*,videos.open}` | `com.local.myapp.{toggle,start,stop,state,...}` | `src/native/daemon/main.m`、`src/native/main.m`、`src/native/tweak/Tweak.m`、`src/native/bulletin/AirTransferBulletinDataProvider.m`、`src/native/photos/AirTransferPhotos.m` |
 | GCD 队列、电源断言与错误域 | `com.local.airtransfer7.{queue,media.import.fifo,push}` / `com.airtransfer7.daemon.{keepalive,media}` | `com.local.myapp.queue` / `com.local.myappd.*` | `src/native/daemon/main.m` |
 | TCC 隐私授权 Client ID | `com.airtransfer7.daemon` | `com.local.myappd` | `src/native/daemon/main.m`（`CFBundleIdentifier`）、`script/package-ios.sh`（`TCC.db` 预授权 SQL） |
-| 系统插件文件名与 Section ID | `AirTransferTweak.dylib`、`AirTransferPhotos.dylib`、`AirTransferBulletin.bundle`（复用系统 `com.apple.mobileslideshow` / `com.apple.videos`） | `MyAppToggle.dylib`、`MyAppBulletin.bundle`（独立 `com.local.myapp.bulletin` 或对应系统 App） | `src/native/tweak/`、`src/native/photos/`、`src/native/bulletin/`、`script/package-ios.sh` |
+| 系统插件文件名与 Section ID | `AirTransferTweak.dylib`、`AirTransferPhotos.dylib`、`AirTransferBulletin.bundle`、`AirTransferVideosBulletin.bundle`（复用系统 `com.apple.mobileslideshow` / `com.apple.videos`） | `MyAppToggle.dylib`、`MyAppBulletin.bundle`（独立 `com.local.myapp.bulletin` 或对应系统 App） | `src/native/tweak/`、`src/native/photos/`、`src/native/bulletin/`、`script/package-ios.sh` |
 | 跨沙盒 IPC 目录与日志 | `/var/mobile/Media/PhotoData/AirTransfer7IPC`（`photos.log`） | `/var/mobile/Media/<目标沙盒目录>/MyAppIPC` | `src/native/daemon/main.m`、`src/native/photos/AirTransferPhotos.m`、`script/package-ios.sh` |
 | 监听端口与环境变量 | `8787` / `TRANSFER_DATA_DIR` | 独立端口（如 `8788`）/ `MYAPP_DATA_DIR` | `src/native/daemon/main.m`、`src/native/main.m`、`src/native/tweak/Tweak.m`、`src/host/ios7.ts` |
 

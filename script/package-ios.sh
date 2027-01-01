@@ -143,11 +143,6 @@ if [ ! -f "$tweak_bin" ]; then
   tweak_bin=$(find .theos/obj -maxdepth 3 -type f -name "AirTransferTweak.dylib" ! -path "*.dSYM*" | sort | sed -n '1p')
 fi
 
-bulletin_bundle=".theos/obj/AirTransferBulletin.bundle"
-if [ ! -f "$bulletin_bundle/AirTransferBulletin" ]; then
-  bulletin_bundle=$(find .theos/obj -maxdepth 3 -type d -name "AirTransferBulletin.bundle" ! -path "*.dSYM*" | sort | sed -n '1p')
-fi
-
 photos_bin=".theos/obj/AirTransferPhotos.dylib"
 if [ ! -f "$photos_bin" ]; then
   photos_bin=$(find .theos/obj -maxdepth 3 -type f -name "AirTransferPhotos.dylib" ! -path "*.dSYM*" | sort | sed -n '1p')
@@ -165,11 +160,6 @@ fi
 
 if [ -z "$tweak_bin" ] || [ ! -f "$tweak_bin" ]; then
   echo "Error: compiled AirTransferTweak.dylib binary not found" >&2
-  exit 1
-fi
-
-if [ -z "$bulletin_bundle" ] || [ ! -f "$bulletin_bundle/AirTransferBulletin" ]; then
-  echo "Error: compiled AirTransferBulletin.bundle/AirTransferBulletin binary not found" >&2
   exit 1
 fi
 
@@ -204,14 +194,26 @@ ldid -S "$daemon_stage/AirTransferPhotos.dylib"
 cp "$work/photos/AirTransferPhotos.plist" "$daemon_stage/AirTransferPhotos.plist"
 chmod 0644 "$daemon_stage/AirTransferPhotos.plist"
 
-cp -R "$bulletin_bundle" "$daemon_stage/AirTransferBulletin.bundle"
-rm -rf "$daemon_stage/AirTransferBulletin.bundle"/*.dSYM
-if [ -f "$work/bulletin/Resources/Info.plist" ] && [ ! -f "$daemon_stage/AirTransferBulletin.bundle/Info.plist" ]; then
-  cp "$work/bulletin/Resources/Info.plist" "$daemon_stage/AirTransferBulletin.bundle/Info.plist"
-fi
-chmod 0755 "$daemon_stage/AirTransferBulletin.bundle" "$daemon_stage/AirTransferBulletin.bundle/AirTransferBulletin"
-chmod 0644 "$daemon_stage/AirTransferBulletin.bundle/Info.plist"
-ldid -S "$daemon_stage/AirTransferBulletin.bundle/AirTransferBulletin"
+stage_bulletin() {
+  local name="$1" resources="$2" bundle target
+  bundle=".theos/obj/$name.bundle"
+  if [ ! -f "$bundle/$name" ]; then
+    bundle=$(find .theos/obj -maxdepth 3 -type d -name "$name.bundle" ! -path "*.dSYM*" | sort | sed -n '1p')
+  fi
+  if [ -z "$bundle" ] || [ ! -f "$bundle/$name" ]; then
+    echo "Error: missing compiled $name.bundle/$name" >&2
+    exit 1
+  fi
+  target="$daemon_stage/$name.bundle"
+  mkdir -p "$target"
+  cp "$bundle/$name" "$target/$name"
+  cp "$work/bulletin/$resources/Info.plist" "$target/Info.plist"
+  chmod 0755 "$target" "$target/$name"
+  chmod 0644 "$target/Info.plist"
+  ldid -S "$target/$name"
+}
+stage_bulletin AirTransferBulletin Resources
+stage_bulletin AirTransferVideosBulletin VideoResources
 
 cp "$work/com.airtransfer7.daemon.plist" "$daemon_stage/com.airtransfer7.daemon.plist"
 chmod 0644 "$daemon_stage/com.airtransfer7.daemon.plist"
@@ -285,11 +287,15 @@ chmod 0644 \
 
 echo "[5/7] Installing BulletinBoard plugin into /System/Library/BulletinBoardPlugins..."
 mkdir -p /System/Library/BulletinBoardPlugins
-rm -rf /System/Library/BulletinBoardPlugins/AirTransferBulletin.bundle
-cp -R "$DIR/AirTransferBulletin.bundle" /System/Library/BulletinBoardPlugins/AirTransferBulletin.bundle
-chown -R root:wheel /System/Library/BulletinBoardPlugins/AirTransferBulletin.bundle 2>/dev/null || true
-chmod 0755 /System/Library/BulletinBoardPlugins/AirTransferBulletin.bundle /System/Library/BulletinBoardPlugins/AirTransferBulletin.bundle/AirTransferBulletin
-chmod 0644 /System/Library/BulletinBoardPlugins/AirTransferBulletin.bundle/Info.plist
+for name in AirTransferBulletin AirTransferVideosBulletin; do
+  target="/System/Library/BulletinBoardPlugins/$name.bundle"
+  mkdir -p "$target"
+  cp "$DIR/$name.bundle/$name" "$target/$name"
+  cp "$DIR/$name.bundle/Info.plist" "$target/Info.plist"
+  chown -R root:wheel "$target" 2>/dev/null || true
+  chmod 0755 "$target" "$target/$name"
+  chmod 0644 "$target/Info.plist"
+done
 
 echo "[6/7] Installing LaunchDaemon /Library/LaunchDaemons/com.airtransfer7.daemon.plist..."
 mkdir -p /Library/LaunchDaemons
@@ -311,7 +317,7 @@ killall -9 MobileSlideShow 2>/dev/null || true
 killall -9 Videos 2>/dev/null || true
 killall -9 SpringBoard 2>/dev/null || true
 
-echo "AirTransfer7.app + airtransfer7d + AirTransferTweak + AirTransferPhotos + AirTransferBulletin installed successfully."
+echo "AirTransfer7.app + airtransfer7d + AirTransferTweak + AirTransferPhotos + Photos and Videos bulletin providers installed successfully."
 EOF
 chmod 0755 "$daemon_stage/install.sh"
 
@@ -332,17 +338,21 @@ cp \
   "$daemon_stage/install.sh" \
   Payload/AirTransfer7.app/daemon/
 cp -R "$daemon_stage/AirTransferBulletin.bundle" Payload/AirTransfer7.app/daemon/AirTransferBulletin.bundle
+cp -R "$daemon_stage/AirTransferVideosBulletin.bundle" Payload/AirTransfer7.app/daemon/AirTransferVideosBulletin.bundle
 chmod 0755 \
   Payload/AirTransfer7.app/AirTransfer7 \
   Payload/AirTransfer7.app/daemon/airtransfer7d \
   Payload/AirTransfer7.app/daemon/AirTransferTweak.dylib \
   Payload/AirTransfer7.app/daemon/AirTransferPhotos.dylib \
   Payload/AirTransfer7.app/daemon/install.sh \
+  Payload/AirTransfer7.app/daemon/AirTransferVideosBulletin.bundle \
   Payload/AirTransfer7.app/daemon/AirTransferBulletin.bundle \
+  Payload/AirTransfer7.app/daemon/AirTransferVideosBulletin.bundle/AirTransferVideosBulletin \
   Payload/AirTransfer7.app/daemon/AirTransferBulletin.bundle/AirTransferBulletin
 chmod 0644 \
   Payload/AirTransfer7.app/daemon/AirTransferTweak.plist \
   Payload/AirTransfer7.app/daemon/AirTransferPhotos.plist \
+  Payload/AirTransfer7.app/daemon/AirTransferVideosBulletin.bundle/Info.plist \
   Payload/AirTransfer7.app/daemon/AirTransferBulletin.bundle/Info.plist
 ldid -S Payload/AirTransfer7.app/AirTransfer7
 
@@ -378,6 +388,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
   cp "$daemon_stage/AirTransferPhotos.dylib" "$debroot/Library/MobileSubstrate/DynamicLibraries/AirTransferPhotos.dylib"
   cp "$daemon_stage/AirTransferPhotos.plist" "$debroot/Library/MobileSubstrate/DynamicLibraries/AirTransferPhotos.plist"
   cp -R "$daemon_stage/AirTransferBulletin.bundle" "$debroot/System/Library/BulletinBoardPlugins/AirTransferBulletin.bundle"
+  cp -R "$daemon_stage/AirTransferVideosBulletin.bundle" "$debroot/System/Library/BulletinBoardPlugins/AirTransferVideosBulletin.bundle"
   cp "$daemon_stage/com.airtransfer7.daemon.plist" "$debroot/Library/LaunchDaemons/com.airtransfer7.daemon.plist"
   cp "$daemon_stage/bundle.js" "$debroot/var/mobile/Library/AirTransfer7/bundle.js"
 
@@ -387,12 +398,15 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     "$debroot/Applications/AirTransfer7.app/AirTransfer7" \
     "$debroot/Library/MobileSubstrate/DynamicLibraries/AirTransferTweak.dylib" \
     "$debroot/Library/MobileSubstrate/DynamicLibraries/AirTransferPhotos.dylib" \
+    "$debroot/System/Library/BulletinBoardPlugins/AirTransferVideosBulletin.bundle" \
     "$debroot/System/Library/BulletinBoardPlugins/AirTransferBulletin.bundle" \
+    "$debroot/System/Library/BulletinBoardPlugins/AirTransferVideosBulletin.bundle/AirTransferVideosBulletin" \
     "$debroot/System/Library/BulletinBoardPlugins/AirTransferBulletin.bundle/AirTransferBulletin"
   chmod 0644 \
     "$debroot/Library/LaunchDaemons/com.airtransfer7.daemon.plist" \
     "$debroot/Library/MobileSubstrate/DynamicLibraries/AirTransferTweak.plist" \
     "$debroot/Library/MobileSubstrate/DynamicLibraries/AirTransferPhotos.plist" \
+    "$debroot/System/Library/BulletinBoardPlugins/AirTransferVideosBulletin.bundle/Info.plist" \
     "$debroot/System/Library/BulletinBoardPlugins/AirTransferBulletin.bundle/Info.plist" \
     "$debroot/var/mobile/Library/AirTransfer7/bundle.js"
 
@@ -435,18 +449,21 @@ chown root:wheel \
   /Library/MobileSubstrate/DynamicLibraries/AirTransferTweak.plist \
   /Library/MobileSubstrate/DynamicLibraries/AirTransferPhotos.dylib \
   /Library/MobileSubstrate/DynamicLibraries/AirTransferPhotos.plist 2>/dev/null || true
-chown -R root:wheel /Applications/AirTransfer7.app /System/Library/BulletinBoardPlugins/AirTransferBulletin.bundle 2>/dev/null || true
+chown -R root:wheel /Applications/AirTransfer7.app /System/Library/BulletinBoardPlugins/AirTransferBulletin.bundle /System/Library/BulletinBoardPlugins/AirTransferVideosBulletin.bundle 2>/dev/null || true
 chmod 0644 \
   /Library/LaunchDaemons/com.airtransfer7.daemon.plist \
   /Library/MobileSubstrate/DynamicLibraries/AirTransferTweak.plist \
   /Library/MobileSubstrate/DynamicLibraries/AirTransferPhotos.plist \
+  /System/Library/BulletinBoardPlugins/AirTransferVideosBulletin.bundle/Info.plist \
   /System/Library/BulletinBoardPlugins/AirTransferBulletin.bundle/Info.plist
 chmod 0755 \
   /usr/local/bin/airtransfer7d \
   /Applications/AirTransfer7.app/AirTransfer7 \
   /Library/MobileSubstrate/DynamicLibraries/AirTransferTweak.dylib \
   /Library/MobileSubstrate/DynamicLibraries/AirTransferPhotos.dylib \
+  /System/Library/BulletinBoardPlugins/AirTransferVideosBulletin.bundle \
   /System/Library/BulletinBoardPlugins/AirTransferBulletin.bundle \
+  /System/Library/BulletinBoardPlugins/AirTransferVideosBulletin.bundle/AirTransferVideosBulletin \
   /System/Library/BulletinBoardPlugins/AirTransferBulletin.bundle/AirTransferBulletin
 launchctl unload /Library/LaunchDaemons/com.airtransfer7.daemon.plist 2>/dev/null || true
 launchctl load -w /Library/LaunchDaemons/com.airtransfer7.daemon.plist 2>/dev/null || true

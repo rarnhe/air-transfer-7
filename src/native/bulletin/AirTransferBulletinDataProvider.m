@@ -17,8 +17,23 @@ static NSString *const kVideosSectionID = @"com.apple.videos";
 static NSString *const kBaseDirPath = @"/var/mobile/Library/AirTransfer7";
 static NSString *const kNotifyQueueDirPath = @"/var/mobile/Library/AirTransfer7/notify_queue";
 static NSString *const kLegacyNotifyPlistPath = @"/var/mobile/Library/AirTransfer7/.notify.plist";
-static NSString *const kPhotosBulletinsStorePath = @"/var/mobile/Library/AirTransfer7/.bulletins_photos.plist";
-static NSString *const kVideosBulletinsStorePath = @"/var/mobile/Library/AirTransfer7/.bulletins_videos.plist";
+// Build two principal providers from one implementation. Objective-C class
+// names must be unique because both bundles run in the same process.
+#ifdef AIRTRANSFER_VIDEOS
+#define AirTransferAppBulletinProvider AirTransferVideosBulletinProvider
+#define AirTransferBulletinDispatcher AirTransferVideosBulletinDispatcher
+#define ProviderSection kVideosSectionID
+static NSString *const ProviderTitle = @"视频";
+static NSString *const ProviderTarget = @"videos";
+static NSString *const ProviderStore = @"/var/mobile/Library/AirTransfer7/.bulletins_videos.plist";
+#else
+#define AirTransferAppBulletinProvider AirTransferPhotosBulletinProvider
+#define AirTransferBulletinDispatcher AirTransferPhotosBulletinDispatcher
+#define ProviderSection kPhotosSectionID
+static NSString *const ProviderTitle = @"照片";
+static NSString *const ProviderTarget = @"photos";
+static NSString *const ProviderStore = @"/var/mobile/Library/AirTransfer7/.bulletins_photos.plist";
+#endif
 static NSString *const kDaemonLogPath = @"/var/mobile/Library/AirTransfer7/daemon.log";
 static NSString *const kDeepLinkIpcDirPath = @"/var/mobile/Media/PhotoData/AirTransfer7IPC";
 static NSString *const kDeepLinkPlistPath = @"/var/mobile/Media/PhotoData/AirTransfer7IPC/deeplink.plist";
@@ -249,10 +264,9 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
     return nil;
 }
 
-@class AirTransferPhotosBulletinProvider;
-@class AirTransferVideosBulletinProvider;
-
 @interface AirTransferAppBulletinProvider : NSObject <BBDataProvider>
++ (instancetype)sharedProvider;
+@property (atomic, assign) BOOL registeredWithBoard;
 @property (nonatomic, copy) NSString *appSectionID;
 @property (nonatomic, copy) NSString *appDisplayName;
 @property (nonatomic, copy) NSString *targetKind;
@@ -261,14 +275,6 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
 @property (nonatomic, strong) NSMutableArray *records;
 - (instancetype)initWithSectionID:(NSString *)secID displayName:(NSString *)disp targetKind:(NSString *)target storePath:(NSString *)path;
 - (void)publishRecord:(NSDictionary *)rec;
-@end
-
-@interface AirTransferPhotosBulletinProvider : AirTransferAppBulletinProvider
-+ (instancetype)sharedProvider;
-@end
-
-@interface AirTransferVideosBulletinProvider : AirTransferAppBulletinProvider
-+ (instancetype)sharedProvider;
 @end
 
 @interface AirTransferBulletinDispatcher : NSObject
@@ -315,7 +321,7 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
                 [strongSelf drainIncomingNotifications];
             }
         });
-        BBPluginLog(@"AirTransferBulletinDispatcher started (sections=com.apple.mobileslideshow, com.apple.videos)");
+        BBPluginLog([NSString stringWithFormat:@"Listening for %@", ProviderSection]);
     });
 }
 
@@ -326,8 +332,7 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
     if (message.length == 0) return;
 
     NSString *targetApp = ResolveTargetApp(payload);
-    BOOL isVideos = [targetApp isEqualToString:@"videos"];
-    NSString *defaultTitle = isVideos ? @"视频" : @"照片";
+    NSString *defaultTitle = ProviderTitle;
     NSString *title = [payload[@"title"] isKindOfClass:[NSString class]] ? payload[@"title"] : defaultTitle;
     if (title.length == 0 || [title isEqualToString:@"上传完成"] || [title isEqualToString:@"AirTransfer7"]) {
         title = defaultTitle;
@@ -352,11 +357,14 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
         @"ts": @(ts)
     };
 
-    if (isVideos) {
-        [[AirTransferVideosBulletinProvider sharedProvider] publishRecord:rec];
-    } else {
-        [[AirTransferPhotosBulletinProvider sharedProvider] publishRecord:rec];
-    }
+    [[AirTransferAppBulletinProvider sharedProvider] publishRecord:rec];
+}
+
+// Each bundle consumes only its own records. Claim the file before publishing.
+- (void)consumePath:(NSString *)path {
+    NSDictionary *payload = [NSDictionary dictionaryWithContentsOfFile:path];
+    if (!payload || ![ResolveTargetApp(payload) isEqualToString:ProviderTarget]) return;
+    if (unlink(path.fileSystemRepresentation) == 0) [self dispatchPayload:payload];
 }
 
 - (void)drainIncomingNotifications {
@@ -375,22 +383,33 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
     }
     [files sortUsingSelector:@selector(compare:)];
 
-    for (NSString *path in files) {
-        NSDictionary *payload = [NSDictionary dictionaryWithContentsOfFile:path];
-        unlink([path UTF8String]);
-        [self dispatchPayload:payload];
-    }
-
+    for (NSString *path in files) [self consumePath:path];
     if ([[NSFileManager defaultManager] fileExistsAtPath:kLegacyNotifyPlistPath]) {
-        NSDictionary *legacyPayload = [NSDictionary dictionaryWithContentsOfFile:kLegacyNotifyPlistPath];
-        unlink([kLegacyNotifyPlistPath UTF8String]);
-        [self dispatchPayload:legacyPayload];
+        [self consumePath:kLegacyNotifyPlistPath];
     }
 }
 
 @end
 
 @implementation AirTransferAppBulletinProvider
+
++ (instancetype)sharedProvider {
+    static AirTransferAppBulletinProvider *provider;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        provider = [[AirTransferAppBulletinProvider alloc] initWithSectionID:ProviderSection
+            displayName:ProviderTitle targetKind:ProviderTarget storePath:ProviderStore];
+    });
+    return provider;
+}
+
+- (instancetype)init {
+    // BulletinBoard constructs the principal class with init. The fallback
+    // in the tweak uses sharedProvider and must not add this instance again.
+    AirTransferAppBulletinProvider *provider = [AirTransferAppBulletinProvider sharedProvider];
+    provider.registeredWithBoard = YES;
+    return provider;
+}
 
 - (instancetype)initWithSectionID:(NSString *)secID displayName:(NSString *)disp targetKind:(NSString *)target storePath:(NSString *)path {
     self = [super init];
@@ -785,9 +804,8 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
         [self.recordsLock unlock];
     }
 
-    // Clearing one video must not hide the entire earlier history on reload.
-    if ([self.appSectionID isEqualToString:kVideosSectionID]) return lastClearedInfo;
-    return [NSDate date];
+    // Removing one record must not advance the clear-all watermark.
+    return lastClearedInfo;
 }
 
 - (id)clearedInfoForClearingAllBulletinsWithLastClearedInfo:(id)lastClearedInfo {
@@ -800,6 +818,10 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
 }
 
 - (void)dataProviderDidLoad {
+    self.registeredWithBoard = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[AirTransferBulletinDispatcher sharedDispatcher] drainIncomingNotifications];
+    });
     BBPluginLog([NSString stringWithFormat:@"dataProviderDidLoad (section=%@)", self.appSectionID]);
 }
 
@@ -821,29 +843,12 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
     }
 
     EnsureBulletinBoardLoaded();
-    BOOL shown = NO;
-    if ([self.appSectionID isEqualToString:kVideosSectionID]) {
-        Class presenter = objc_getClass("AirTransferBannerPresenter");
-        SEL show = NSSelectorFromString(@"showRequest:section:");
-        shown = [presenter respondsToSelector:show] &&
-            ((BOOL (*)(id, SEL, id, id))[presenter methodForSelector:show])(presenter, show, req, self.appSectionID);
-        SEL publish = NSSelectorFromString(@"publishRequest:destinations:");
-        if ([presenter respondsToSelector:publish] &&
-            ((BOOL (*)(id, SEL, id, unsigned long long))[presenter methodForSelector:publish])(
-                presenter, publish, req, shown ? 1ULL : 15ULL)) {
-            BBPluginLog(@"Videos record submitted to BBServer");
-            return;
-        }
-        BBPluginLog(@"BBServer unavailable, publishing Videos through provider");
-    }
-    // Videos has no principal provider in the plugin plist. Request explicit
-    // destinations when available, preserving the Photos default path.
     void *addSym = dlsym(RTLD_DEFAULT, "BBDataProviderAddBulletin");
-    if (!addSym || [self.appSectionID isEqualToString:kVideosSectionID]) {
+    if (!addSym) {
         void *dest = dlsym(RTLD_DEFAULT, "BBDataProviderAddBulletinForDestinations");
         if (!dest) dest = dlsym(RTLD_DEFAULT, "_BBDataProviderAddBulletinForDestinations");
         if (dest) {
-            ((BBDataProviderAddBulletinForDestinationsFn)dest)(self, req, shown ? 1ULL : 15ULL);
+            ((BBDataProviderAddBulletinForDestinationsFn)dest)(self, req, 15ULL);
             BBPluginLog([NSString stringWithFormat:@"Published [%@] bulletin with explicit destinations", self.appSectionID]);
             return;
         }
@@ -854,46 +859,6 @@ static id BuildNativeDefaultAction(NSString *targetApp, NSString *album, NSStrin
         return;
     }
     BBPluginLog(@"No BBDataProviderAddBulletin symbol found");
-}
-
-@end
-
-@implementation AirTransferPhotosBulletinProvider
-
-+ (instancetype)sharedProvider {
-    static AirTransferPhotosBulletinProvider *inst = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        inst = [[AirTransferPhotosBulletinProvider alloc] initWithSectionID:kPhotosSectionID
-                                                             displayName:@"照片"
-                                                              targetKind:@"photos"
-                                                               storePath:kPhotosBulletinsStorePath];
-    });
-    return inst;
-}
-
-- (instancetype)init {
-    return [AirTransferPhotosBulletinProvider sharedProvider];
-}
-
-@end
-
-@implementation AirTransferVideosBulletinProvider
-
-+ (instancetype)sharedProvider {
-    static AirTransferVideosBulletinProvider *inst = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        inst = [[AirTransferVideosBulletinProvider alloc] initWithSectionID:kVideosSectionID
-                                                             displayName:@"视频"
-                                                              targetKind:@"videos"
-                                                               storePath:kVideosBulletinsStorePath];
-    });
-    return inst;
-}
-
-- (instancetype)init {
-    return [AirTransferVideosBulletinProvider sharedProvider];
 }
 
 @end

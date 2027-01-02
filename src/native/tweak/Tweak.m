@@ -1,8 +1,9 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <CoreGraphics/CoreGraphics.h>
-#import <AudioToolbox/AudioToolbox.h>
+
 #import <objc/runtime.h>
+#include "PortBadge.h"
 #include <substrate.h>
 #include <notify.h>
 #include <dlfcn.h>
@@ -34,16 +35,16 @@ static const char *kNotifyStop = "com.local.airtransfer7.stop";
 static const char *kNotifyStateSync = "com.local.airtransfer7.state";
 static const char *kNotifyTweakActive = "com.local.airtransfer7.tweak";
 static const char *kNotifyUploadComplete = "com.local.airtransfer7.notify";
-static const char *kNotifyVideosOpen = "com.local.airtransfer7.videos.open";
+
 static int gBadgePort = 0;
+static BOOL gStopPending = NO;
+
 static NSString *const kAppBundlePath = @"/Applications/AirTransfer7.app";
 static NSString *const kBaseDirPath = @"/var/mobile/Library/AirTransfer7";
 static NSString *const kStateFilePath = @"/var/mobile/Library/AirTransfer7/.state";
 static NSString *const kNotifyQueueDirPath = @"/var/mobile/Library/AirTransfer7/notify_queue";
 static NSString *const kNotifyPlistPath = @"/var/mobile/Library/AirTransfer7/.notify.plist";
-static NSString *const kDeepLinkIpcDirPath = @"/var/mobile/Media/PhotoData/AirTransfer7IPC";
-static NSString *const kDeepLinkPlistPath = @"/var/mobile/Media/PhotoData/AirTransfer7IPC/deeplink.plist";
-static NSString *const kFallbackDeepLinkPlistPath = @"/var/mobile/Library/AirTransfer7/deeplink.plist";
+
 static NSString *const kDaemonLogPath = @"/var/mobile/Library/AirTransfer7/daemon.log";
 static NSString *const kDaemonPidPath = @"/var/mobile/Library/AirTransfer7/daemon.pid";
 static NSString *const kDaemonBinPath = @"/usr/local/bin/airtransfer7d";
@@ -70,8 +71,7 @@ static void (*orig_SBUIController_activateApplicationAnimated)(id, SEL, id) = NU
 
 static id gBBServer = nil;
 static id gBBLocalStore = nil;
-static id gPhotosDataProvider = nil;
-static id gVideosDataProvider = nil;
+
 static BOOL gDidRegisterPhotosProvider = NO;
 static BOOL gDidRegisterVideosProvider = NO;
 static id (*orig_BBServer_init)(id, SEL) = NULL;
@@ -108,123 +108,6 @@ static BOOL IsBulletinPluginActive(void) {
     uint32_t st = notify_get_state(tok, &active);
     notify_cancel(tok);
     return (st == NOTIFY_STATUS_OK && active != 0);
-}
-
-static NSString *TweakPercentEncodeQueryValue(NSString *val) {
-    if (!val || val.length == 0) return @"";
-    NSData *utf8 = [val dataUsingEncoding:NSUTF8StringEncoding];
-    if (!utf8 || utf8.length == 0) return @"";
-    const unsigned char *bytes = (const unsigned char *)utf8.bytes;
-    NSMutableString *out = [NSMutableString stringWithCapacity:utf8.length * 3];
-    static const char hex[] = "0123456789ABCDEF";
-    for (NSUInteger i = 0; i < utf8.length; i++) {
-        unsigned char c = bytes[i];
-        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-            c == '-' || c == '_' || c == '.' || c == '~') {
-            [out appendFormat:@"%c", c];
-        } else {
-            [out appendFormat:@"%%%c%c", hex[(c >> 4) & 0x0f], hex[c & 0x0f]];
-        }
-    }
-    return out;
-}
-
-static void TweakWritePendingDeepLink(NSString *appTarget, NSString *album, NSString *video) {
-    NSString *cleanApp = [appTarget isEqualToString:@"videos"] ? @"videos" : @"photos";
-    NSString *cleanAlbum = album ? [album stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
-    NSString *cleanVideo = video ? [video stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
-    NSDictionary *info = @{
-        @"app": cleanApp,
-        @"album": cleanAlbum,
-        @"video": cleanVideo,
-        @"ts": @([[NSDate date] timeIntervalSince1970])
-    };
-    NSFileManager *fm = [NSFileManager defaultManager];
-    [fm createDirectoryAtPath:kDeepLinkIpcDirPath withIntermediateDirectories:YES attributes:nil error:nil];
-    [info writeToFile:kDeepLinkPlistPath atomically:YES];
-    [fm createDirectoryAtPath:kBaseDirPath withIntermediateDirectories:YES attributes:nil error:nil];
-    [info writeToFile:kFallbackDeepLinkPlistPath atomically:YES];
-    if ([cleanApp isEqualToString:@"videos"]) {
-        notify_post(kNotifyVideosOpen);
-    }
-}
-
-static NSString *TweakResolveNotificationTarget(NSString *target, NSString *album, NSString *video, NSString *message) {
-    NSString *t = target ? [target lowercaseString] : @"";
-    if ([t isEqualToString:@"videos"] || [t isEqualToString:@"video"]) return @"videos";
-    if ([t isEqualToString:@"photos"] || [t isEqualToString:@"photo"]) return @"photos";
-    if (video && video.length > 0) return @"videos";
-    if (album && album.length > 0) return @"photos";
-    if (message && ([message rangeOfString:@"视频"].location != NSNotFound || [message rangeOfString:@"影片"].location != NSNotFound)) {
-        return @"videos";
-    }
-    return @"photos";
-}
-
-static id TweakBuildNotificationDefaultAction(NSString *targetApp, NSString *album, NSString *video) {
-    Class actionClass = objc_getClass("BBAction");
-    if (!actionClass) return nil;
-    NSString *cleanApp = [targetApp isEqualToString:@"videos"] ? @"videos" : @"photos";
-    NSString *cleanAlbum = album ? [album stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
-    NSString *cleanVideo = video ? [video stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
-
-    SEL actionUrlBlockSel = NSSelectorFromString(@"actionWithLaunchURL:callblock:");
-    SEL actionUrlSel = NSSelectorFromString(@"actionWithLaunchURL:");
-    SEL actionBundleBlockSel = NSSelectorFromString(@"actionWithLaunchBundleID:callblock:");
-    SEL actionBundleSel = NSSelectorFromString(@"actionWithLaunchBundleID:");
-    SEL actionFactorySel = NSSelectorFromString(@"action");
-
-    if ([cleanApp isEqualToString:@"videos"]) {
-        NSString *videoCopy = [cleanVideo copy];
-        void (^tapBlock)(void) = ^{
-            TweakWritePendingDeepLink(@"videos", @"", videoCopy);
-        };
-        NSURL *probe = [NSURL URLWithString:@"videos://"];
-        if (probe && [[UIApplication sharedApplication] canOpenURL:probe]) {
-            NSString *urlStr = (cleanVideo.length > 0)
-                ? [NSString stringWithFormat:@"videos://?transferVideo=%@", TweakPercentEncodeQueryValue(cleanVideo)]
-                : @"videos://";
-            NSURL *u = [NSURL URLWithString:urlStr];
-            if (u) {
-                if ([actionClass respondsToSelector:actionUrlBlockSel]) {
-                    return ((id (*)(id, SEL, id, id))[actionClass methodForSelector:actionUrlBlockSel])(actionClass, actionUrlBlockSel, u, tapBlock);
-                }
-                if ([actionClass respondsToSelector:actionUrlSel]) {
-                    return ((id (*)(id, SEL, id))[actionClass methodForSelector:actionUrlSel])(actionClass, actionUrlSel, u);
-                }
-            }
-        }
-        if ([actionClass respondsToSelector:actionBundleBlockSel]) {
-            return ((id (*)(id, SEL, id, id))[actionClass methodForSelector:actionBundleBlockSel])(actionClass, actionBundleBlockSel, kVideosSectionID, tapBlock);
-        }
-        if ([actionClass respondsToSelector:actionBundleSel]) {
-            return ((id (*)(id, SEL, id))[actionClass methodForSelector:actionBundleSel])(actionClass, actionBundleSel, kVideosSectionID);
-        }
-    } else {
-        NSString *albumTarget = (cleanAlbum.length > 0) ? cleanAlbum : @"__camera_roll__";
-        NSString *albumCopy = [albumTarget copy];
-        void (^tapBlock)(void) = ^{
-            TweakWritePendingDeepLink(@"photos", albumCopy, @"");
-        };
-        NSString *urlStr = [NSString stringWithFormat:@"photos-redirect://?transferAlbum=%@", TweakPercentEncodeQueryValue(albumTarget)];
-        NSURL *u = [NSURL URLWithString:urlStr] ?: [NSURL URLWithString:@"photos-redirect://"];
-        if (u) {
-            if ([actionClass respondsToSelector:actionUrlBlockSel]) {
-                return ((id (*)(id, SEL, id, id))[actionClass methodForSelector:actionUrlBlockSel])(actionClass, actionUrlBlockSel, u, tapBlock);
-            }
-            if ([actionClass respondsToSelector:actionUrlSel]) {
-                return ((id (*)(id, SEL, id))[actionClass methodForSelector:actionUrlSel])(actionClass, actionUrlSel, u);
-            }
-        }
-        if ([actionClass respondsToSelector:actionBundleBlockSel]) {
-            return ((id (*)(id, SEL, id, id))[actionClass methodForSelector:actionBundleBlockSel])(actionClass, actionBundleBlockSel, kPhotosSectionID, tapBlock);
-        }
-    }
-
-    if ([actionClass respondsToSelector:actionFactorySel]) {
-        return ((id (*)(id, SEL))[actionClass methodForSelector:actionFactorySel])(actionClass, actionFactorySel);
-    }
-    return nil;
 }
 
 @interface NSObject (TransferSpringBoardPrivate)
@@ -264,6 +147,7 @@ static void WriteDiskState(uint64_t state) {
 }
 
 static BOOL ReadToggleState(void) {
+    if (gStopPending) return NO;
     uint64_t toggleState = 0;
     uint64_t syncState = 0;
     BOOL hasToggle = NO;
@@ -342,9 +226,33 @@ static UIImage *LoadMaskedIconImage(BOOL isOn, UIImage *origImg) {
     return masked ?: customImg;
 }
 
+// Update the application model as well as the getter. SpringBoard can keep
+// the badge accessory alive across an icon image reload or view replacement.
+static void SyncApplicationBadge(id icon) {
+    SEL application = NSSelectorFromString(@"application");
+    Method getter = class_getInstanceMethod([icon class], application);
+    char type[64] = {0};
+    if (!getter || method_getNumberOfArguments(getter) != 2) return;
+    method_getReturnType(getter, type, sizeof(type));
+    if (type[0] != '@') return;
+    id app = ((id (*)(id, SEL))[icon methodForSelector:application])(icon, application);
+    if (!IsTransferApplication(app)) return;
+
+    SEL setBadge = NSSelectorFromString(@"setBadge:");
+    Method setter = class_getInstanceMethod([app class], setBadge);
+    if (!setter || method_getNumberOfArguments(setter) != 3) return;
+    method_getReturnType(setter, type, sizeof(type));
+    if (type[0] != 'v') return;
+    method_getArgumentType(setter, 2, type, sizeof(type));
+    if (type[0] != '@') return;
+    NSString *value = gBadgePort > 0 ? [NSString stringWithFormat:@"%d", gBadgePort] : nil;
+    ((void (*)(id, SEL, id))[app methodForSelector:setBadge])(app, setBadge, value);
+}
+
 static void ReloadIconObject(id icon) {
-    if (!icon) return;
+    if (!IsTransferIcon(icon)) return;
     dispatch_async(dispatch_get_main_queue(), ^{
+        SyncApplicationBadge(icon);
         SEL badgeChanged = NSSelectorFromString(@"noteBadgeDidChange");
         if ([icon respondsToSelector:badgeChanged]) {
             ((void (*)(id, SEL))[icon methodForSelector:badgeChanged])(icon, badgeChanged);
@@ -392,6 +300,8 @@ static int LivePort(void) {
 
 static void RefreshPort(void) {
     int port = LivePort();
+    // A scheduled monitor tick can still see the previous PID:port until stop is acknowledged.
+    port = VisibleTransferPort(port, gStopPending);
     if (port == gBadgePort) return;
     gBadgePort = port;
     ReloadTransferIconFromModel();
@@ -571,6 +481,8 @@ static void HandleAirTransferTweak(id icon) {
     uint64_t currentState = ReadToggleState() ? 1 : 0;
     uint64_t nextState = (currentState == 0) ? 1 : 0;
 
+    gStopPending = (nextState == 0);
+    gBadgePort = VisibleTransferPort(gBadgePort, gStopPending);
     WriteDiskState(nextState);
     if (gToggleToken != NOTIFY_TOKEN_INVALID) {
         notify_set_state(gToggleToken, nextState);
@@ -620,8 +532,8 @@ static void hook_SBApplicationIcon_launchFromLocationContext(id self, SEL _cmd, 
 }
 
 static id hook_SBApplicationIcon_badgeNumberOrString(id self, SEL _cmd) {
-    // Keep the working NSString path and leave the system's stored badge intact.
-    if (gBadgePort > 0 && IsTransferIcon(self)) {
+    if (IsTransferIcon(self)) {
+        if (gBadgePort <= 0) return nil;
         return [NSString stringWithFormat:@"%d", gBadgePort];
     }
     return orig_SBApplicationIcon_badgeNumberOrString
@@ -740,8 +652,8 @@ static void ShowFallbackBannerNotice(NSString *title, NSString *message) {
     });
 }
 
-static void RegisterSingleBulletinProvider(id provider, NSString *label) {
-    if (!provider) return;
+static BOOL RegisterSingleBulletinProvider(id provider, NSString *label) {
+    if (!provider) return NO;
 
     if (gBBLocalStore) {
         SEL addMigSel = NSSelectorFromString(@"addDataProvider:performMigration:");
@@ -750,13 +662,13 @@ static void RegisterSingleBulletinProvider(id provider, NSString *label) {
             ((void (*)(id, SEL, id, BOOL))[gBBLocalStore methodForSelector:addMigSel])(
                 gBBLocalStore, addMigSel, provider, NO);
             TweakAppendLog([NSString stringWithFormat:@"Registered %@ via BBLocalDataProviderStore (performMigration:NO)", label]);
-            return;
+            return YES;
         }
         if ([gBBLocalStore respondsToSelector:addSel]) {
             ((void (*)(id, SEL, id))[gBBLocalStore methodForSelector:addSel])(
                 gBBLocalStore, addSel, provider);
             TweakAppendLog([NSString stringWithFormat:@"Registered %@ via BBLocalDataProviderStore (addDataProvider:)", label]);
-            return;
+            return YES;
         }
     }
 
@@ -775,9 +687,10 @@ static void RegisterSingleBulletinProvider(id provider, NSString *label) {
             } else {
                 regBlock();
             }
-            return;
+            return YES;
         }
     }
+    return NO;
 }
 
 static void EnsureSectionEnabledInBBServer(NSString *sectionID, NSString *displayName) {
@@ -895,58 +808,32 @@ static void EnsureSectionEnabledInBBServer(NSString *sectionID, NSString *displa
     }
 }
 
+// Both plugins are system-loadable principal providers. Only use manual
+// registration when the system has not called dataProviderDidLoad.
+static BOOL EnsureProvider(NSString *name) {
+    NSString *path = [@"/System/Library/BulletinBoardPlugins" stringByAppendingPathComponent:name];
+    NSBundle *bundle = [NSBundle bundleWithPath:path];
+    Class cls = [bundle principalClass];
+    SEL shared = NSSelectorFromString(@"sharedProvider");
+    if (![cls respondsToSelector:shared]) {
+        TweakAppendLog([NSString stringWithFormat:@"No provider for %@", name]);
+        return NO;
+    }
+    id provider = ((id (*)(id, SEL))[cls methodForSelector:shared])(cls, shared);
+    SEL loaded = NSSelectorFromString(@"registeredWithBoard");
+    if ([provider respondsToSelector:loaded] &&
+        ((BOOL (*)(id, SEL))[provider methodForSelector:loaded])(provider, loaded)) return YES;
+    return RegisterSingleBulletinProvider(provider, name);
+}
+
 static void EnsureBulletinDataProviderRegistered(void) {
-    if (!gBBLocalStore && !gBBServer) {
-        return;
-    }
-
-    NSString *bundlePath = @"/System/Library/BulletinBoardPlugins/AirTransferBulletin.bundle";
-    NSBundle *bundle = [NSBundle bundleWithPath:bundlePath];
-    if (!bundle) {
-        TweakAppendLog(@"AirTransferBulletin.bundle not found on disk");
-        return;
-    }
-    NSError *loadErr = nil;
-    if (![bundle isLoaded] && ![bundle loadAndReturnError:&loadErr]) {
-        TweakAppendLog([NSString stringWithFormat:@"Failed to load AirTransferBulletin.bundle: %@",
-                        loadErr.localizedDescription ?: @"unknown"]);
-        return;
-    }
-
+    if (!gBBLocalStore && !gBBServer) return;
     if (!gDidRegisterPhotosProvider) {
-        gDidRegisterPhotosProvider = YES;
-        Class photosClass = objc_getClass("AirTransferPhotosBulletinProvider");
-        if (photosClass) {
-            SEL sharedSel = NSSelectorFromString(@"sharedProvider");
-            if ([photosClass respondsToSelector:sharedSel]) {
-                gPhotosDataProvider = ((id (*)(id, SEL))[photosClass methodForSelector:sharedSel])(photosClass, sharedSel);
-            } else {
-                gPhotosDataProvider = [[photosClass alloc] init];
-            }
-            if (gPhotosDataProvider && !IsBulletinPluginActive()) {
-                RegisterSingleBulletinProvider(gPhotosDataProvider, @"AirTransferPhotosBulletinProvider (com.apple.mobileslideshow)");
-            } else if (gPhotosDataProvider) {
-                RegisterSingleBulletinProvider(gPhotosDataProvider, @"AirTransferPhotosBulletinProvider (com.apple.mobileslideshow)");
-            }
-        }
+        gDidRegisterPhotosProvider = EnsureProvider(@"AirTransferBulletin.bundle");
     }
-
     if (!gDidRegisterVideosProvider) {
-        gDidRegisterVideosProvider = YES;
-        Class videosClass = objc_getClass("AirTransferVideosBulletinProvider");
-        if (videosClass) {
-            SEL sharedSel = NSSelectorFromString(@"sharedProvider");
-            if ([videosClass respondsToSelector:sharedSel]) {
-                gVideosDataProvider = ((id (*)(id, SEL))[videosClass methodForSelector:sharedSel])(videosClass, sharedSel);
-            } else {
-                gVideosDataProvider = [[videosClass alloc] init];
-            }
-            if (gVideosDataProvider) {
-                RegisterSingleBulletinProvider(gVideosDataProvider, @"AirTransferVideosBulletinProvider (com.apple.videos)");
-            }
-        }
+        gDidRegisterVideosProvider = EnsureProvider(@"AirTransferVideosBulletin.bundle");
     }
-
     EnsureSectionEnabledInBBServer(kPhotosSectionID, @"照片");
     EnsureSectionEnabledInBBServer(kVideosSectionID, @"视频");
 }
@@ -989,180 +876,12 @@ static void hook_BBLocalStore_loadAll(id self, SEL _cmd) {
     });
 }
 
-static void PresentSystemUploadNotification(NSString *target, NSString *title, NSString *message, NSString *album, NSString *video) {
-    NSString *safeMsg = (message && message.length > 0) ? message : @"";
-    if (safeMsg.length == 0) return;
-
-    NSString *resolvedTarget = TweakResolveNotificationTarget(target, album, video, safeMsg);
-    BOOL isVideos = [resolvedTarget isEqualToString:@"videos"];
-    NSString *targetSectionID = isVideos ? kVideosSectionID : kPhotosSectionID;
-    NSString *defaultTitle = isVideos ? @"视频" : @"照片";
-    NSString *safeTitle = (title && title.length > 0 && ![title isEqualToString:@"上传完成"] && ![title isEqualToString:@"AirTransfer7"])
-        ? title
-        : defaultTitle;
-
-    EnsureSectionEnabledInBBServer(targetSectionID, defaultTitle);
-
-    dlopen("/System/Library/PrivateFrameworks/BulletinBoard.framework/BulletinBoard", RTLD_LAZY);
-    Class reqClass = objc_getClass("BBBulletinRequest");
-    Class bannerClass = objc_getClass("SBBulletinBannerController");
-    Class soundClass = objc_getClass("BBSound");
-
-    if (reqClass) {
-        id req = [[reqClass alloc] init];
-        if (req) {
-            SEL setTitleSel = NSSelectorFromString(@"setTitle:");
-            SEL setMsgSel = NSSelectorFromString(@"setMessage:");
-            SEL setSecIDSel = NSSelectorFromString(@"setSectionID:");
-            SEL setSecSel = NSSelectorFromString(@"setSection:");
-            SEL setDateSel = NSSelectorFromString(@"setDate:");
-            SEL setPubDateSel = NSSelectorFromString(@"setPublicationDate:");
-            SEL setLastIntSel = NSSelectorFromString(@"setLastInterruptDate:");
-            SEL setRecencySel = NSSelectorFromString(@"setRecencyDate:");
-            SEL setUnreadSel = NSSelectorFromString(@"setShowsUnreadIndicator:");
-            SEL setClearSel = NSSelectorFromString(@"setClearable:");
-            SEL setRidSel = NSSelectorFromString(@"setRecordID:");
-            SEL setPidSel = NSSelectorFromString(@"setPublisherBulletinID:");
-            SEL setActionSel = NSSelectorFromString(@"setDefaultAction:");
-            SEL setSoundSel = NSSelectorFromString(@"setSound:");
-
-            NSDate *now = [NSDate date];
-            NSString *uniqueId = [NSString stringWithFormat:@"com.local.airtransfer7.%@.%llu.%u",
-                                  resolvedTarget,
-                                  (unsigned long long)([now timeIntervalSince1970] * 1000.0),
-                                  (unsigned)arc4random()];
-
-            if ([req respondsToSelector:setTitleSel]) {
-                ((void (*)(id, SEL, id))[req methodForSelector:setTitleSel])(req, setTitleSel, safeTitle);
-            }
-            if ([req respondsToSelector:setMsgSel]) {
-                ((void (*)(id, SEL, id))[req methodForSelector:setMsgSel])(req, setMsgSel, safeMsg);
-            }
-            if ([req respondsToSelector:setSecIDSel]) {
-                ((void (*)(id, SEL, id))[req methodForSelector:setSecIDSel])(req, setSecIDSel, targetSectionID);
-            }
-            if ([req respondsToSelector:setSecSel]) {
-                ((void (*)(id, SEL, id))[req methodForSelector:setSecSel])(req, setSecSel, targetSectionID);
-            }
-            if ([req respondsToSelector:setDateSel]) {
-                ((void (*)(id, SEL, id))[req methodForSelector:setDateSel])(req, setDateSel, now);
-            }
-            if ([req respondsToSelector:setPubDateSel]) {
-                ((void (*)(id, SEL, id))[req methodForSelector:setPubDateSel])(req, setPubDateSel, now);
-            }
-            if ([req respondsToSelector:setLastIntSel]) {
-                ((void (*)(id, SEL, id))[req methodForSelector:setLastIntSel])(req, setLastIntSel, now);
-            }
-            if ([req respondsToSelector:setRecencySel]) {
-                ((void (*)(id, SEL, id))[req methodForSelector:setRecencySel])(req, setRecencySel, now);
-            }
-            if ([req respondsToSelector:setUnreadSel]) {
-                ((void (*)(id, SEL, BOOL))[req methodForSelector:setUnreadSel])(req, setUnreadSel, YES);
-            }
-            if ([req respondsToSelector:setClearSel]) {
-                ((void (*)(id, SEL, BOOL))[req methodForSelector:setClearSel])(req, setClearSel, YES);
-            }
-            if ([req respondsToSelector:setRidSel]) {
-                ((void (*)(id, SEL, id))[req methodForSelector:setRidSel])(req, setRidSel, uniqueId);
-            }
-            if ([req respondsToSelector:setPidSel]) {
-                ((void (*)(id, SEL, id))[req methodForSelector:setPidSel])(req, setPidSel, uniqueId);
-            }
-            if ([req respondsToSelector:setActionSel]) {
-                id act = TweakBuildNotificationDefaultAction(resolvedTarget, album, video);
-                if (act) {
-                    ((void (*)(id, SEL, id))[req methodForSelector:setActionSel])(req, setActionSel, act);
-                }
-            }
-            if (soundClass && [req respondsToSelector:setSoundSel]) {
-                SEL soundSel = NSSelectorFromString(@"alertSoundWithSystemSoundID:");
-                if ([soundClass respondsToSelector:soundSel]) {
-                    id snd = ((id (*)(id, SEL, unsigned int))[soundClass methodForSelector:soundSel])(soundClass, soundSel, 1007);
-                    if (snd) {
-                        ((void (*)(id, SEL, id))[req methodForSelector:setSoundSel])(req, setSoundSel, snd);
-                    }
-                }
-            }
-
-            if (gBBServer) {
-                SEL pubLS = NSSelectorFromString(@"publishBulletin:destinations:alwaysToLockScreen:");
-                SEL pubPlain = NSSelectorFromString(@"publishBulletin:destinations:");
-                __unsafe_unretained dispatch_queue_t *queuePtr = (__unsafe_unretained dispatch_queue_t *)dlsym(RTLD_DEFAULT, "__BBServerQueue");
-                dispatch_queue_t bbQueue = (queuePtr && *queuePtr) ? *queuePtr : nil;
-                if ([gBBServer respondsToSelector:pubLS]) {
-                    void (^pubBlock)(void) = ^{
-                        ((void (*)(id, SEL, id, unsigned long long, BOOL))[gBBServer methodForSelector:pubLS])(
-                            gBBServer, pubLS, req, 15ULL, NO);
-                    };
-                    if (bbQueue) {
-                        dispatch_async(bbQueue, pubBlock);
-                    } else {
-                        pubBlock();
-                    }
-                    TweakAppendLog([NSString stringWithFormat:@"Published [%@] fallback bulletin via BBServer (alwaysToLockScreen:)", targetSectionID]);
-                    return;
-                }
-                if ([gBBServer respondsToSelector:pubPlain]) {
-                    void (^pubBlock)(void) = ^{
-                        ((void (*)(id, SEL, id, unsigned long long))[gBBServer methodForSelector:pubPlain])(
-                            gBBServer, pubPlain, req, 15ULL);
-                    };
-                    if (bbQueue) {
-                        dispatch_async(bbQueue, pubBlock);
-                    } else {
-                        pubBlock();
-                    }
-                    TweakAppendLog([NSString stringWithFormat:@"Published [%@] fallback bulletin via BBServer (publishBulletin:destinations:)", targetSectionID]);
-                    return;
-                }
-            }
-
-            if (bannerClass) {
-                id ctrl = nil;
-                SEL sharedIfExistsSel = NSSelectorFromString(@"sharedInstanceIfExists");
-                SEL sharedSel = NSSelectorFromString(@"sharedInstance");
-                if ([bannerClass respondsToSelector:sharedIfExistsSel]) {
-                    ctrl = ((id (*)(id, SEL))[bannerClass methodForSelector:sharedIfExistsSel])(bannerClass, sharedIfExistsSel);
-                }
-                if (!ctrl && [bannerClass respondsToSelector:sharedSel]) {
-                    ctrl = ((id (*)(id, SEL))[bannerClass methodForSelector:sharedSel])(bannerClass, sharedSel);
-                }
-
-                if (ctrl) {
-                    SEL addSel3 = NSSelectorFromString(@"observer:addBulletin:forFeed:");
-                    SEL addSel5 = NSSelectorFromString(@"observer:addBulletin:forFeed:playLightsAndSirens:withReply:");
-                    if ([ctrl respondsToSelector:addSel3]) {
-                        ((void (*)(id, SEL, id, id, unsigned long long))[ctrl methodForSelector:addSel3])(ctrl, addSel3, nil, req, 2ULL);
-                        AudioServicesPlaySystemSound(1007);
-                        TweakAppendLog([NSString stringWithFormat:@"Delivered [%@] banner fallback via SBBulletinBannerController (forFeed:)", targetSectionID]);
-                        return;
-                    }
-                    if ([ctrl respondsToSelector:addSel5]) {
-                        ((void (*)(id, SEL, id, id, unsigned long long, BOOL, id))[ctrl methodForSelector:addSel5])(ctrl, addSel5, nil, req, 2ULL, YES, nil);
-                        AudioServicesPlaySystemSound(1007);
-                        TweakAppendLog([NSString stringWithFormat:@"Delivered [%@] banner fallback via SBBulletinBannerController (playLightsAndSirens:)", targetSectionID]);
-                        return;
-                    }
-                }
-            }
-        }
-    }
-
-    TweakAppendLog(@"Falling back to CFUserNotificationDisplayNotice");
-    ShowFallbackBannerNotice(safeTitle, safeMsg);
-}
-
 static void DrainFallbackNotificationPayloads(void) {
     void (^handleOne)(NSDictionary *) = ^(NSDictionary *payload) {
         if (!payload || ![payload isKindOfClass:[NSDictionary class]]) return;
-        NSString *target = [payload[@"target"] isKindOfClass:[NSString class]] ? payload[@"target"] : @"";
-        NSString *title = [payload[@"title"] isKindOfClass:[NSString class]] ? payload[@"title"] : @"";
+        NSString *title = [payload[@"title"] isKindOfClass:[NSString class]] ? payload[@"title"] : @"上传完成";
         NSString *message = [payload[@"message"] isKindOfClass:[NSString class]] ? payload[@"message"] : @"";
-        NSString *album = [payload[@"album"] isKindOfClass:[NSString class]] ? payload[@"album"] : @"";
-        NSString *video = [payload[@"video"] isKindOfClass:[NSString class]] ? payload[@"video"] : @"";
-        if (message.length > 0) {
-            PresentSystemUploadNotification(target, title, message, album, video);
-        }
+        ShowFallbackBannerNotice(title, message);
     };
 
     NSMutableArray *files = [NSMutableArray array];
@@ -1205,25 +924,36 @@ static void AirTransferTweakInit(void) {
     notify_register_check(kNotifyToggle, &gToggleToken);
     notify_register_check(kNotifyStateSync, &gStateSyncToken);
 
-    dispatch_async(dispatch_get_main_queue(), ^{ MonitorDaemon(); });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        MonitorDaemon();
+        ReloadTransferIconFromModel(); // Also clear a cached badge on a cold start.
+    });
     notify_register_dispatch(kNotifyStateSync, &gStateWatchToken, dispatch_get_main_queue(), ^(int token) {
         uint64_t syncVal = 0;
-        if (notify_get_state(token, &syncVal) == NOTIFY_STATUS_OK && gToggleToken != NOTIFY_TOKEN_INVALID) {
+        if (notify_get_state(token, &syncVal) == NOTIFY_STATUS_OK) {
+            // A delayed notification for the old listener must not undo a stop.
+            if (gStopPending && syncVal != 0) return;
+            gStopPending = NO;
             gDidInitializeFromDisk = YES;
-            notify_set_state(gToggleToken, syncVal != 0 ? 1 : 0);
+            if (gToggleToken != NOTIFY_TOKEN_INVALID) notify_set_state(gToggleToken, syncVal != 0 ? 1 : 0);
         }
         MonitorDaemon();
         ReloadTransferIconFromModel();
     });
 
     notify_register_dispatch(kNotifyToggle, &gToggleWatchToken, dispatch_get_main_queue(), ^(int token) {
-        (void)token;
+        // The app shell can also request a stop without an icon tap.
+        uint64_t requested = 0;
+        if (notify_get_state(token, &requested) == NOTIFY_STATUS_OK) {
+            gStopPending = (requested == 0 && LivePort() != 0);
+            MonitorDaemon();
+        }
         ReloadTransferIconFromModel();
     });
 
     notify_register_dispatch(kNotifyUploadComplete, &gUploadNotifyWatchToken, dispatch_get_main_queue(), ^(int token) {
         (void)token;
-        // Let AirTransferBulletin.bundle exclusively consume notify_queue when active
+        // When the plugins are active only the matching provider consumes each record.
         if (IsBulletinPluginActive()) {
             return;
         }

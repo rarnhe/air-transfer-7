@@ -6,11 +6,39 @@ import vm from 'node:vm';
 const read = (path: string) => readFileSync(path,'utf8');
 const app = JSON.parse(read('app.manifest.json'));
 const native = (name: string) => read('src/native/' + name);
-const info = native('Resources/Info.plist');
+const info = read('Resources/Info.plist');
 const launch = native(app.daemonLabel + '.plist');
 const daemon = native('daemon/main.m');
 const tweak = native('tweak/Tweak.m');
 const pack = read('script/package-ios.sh');
+assert(pack.includes('cp -R "$project/Resources" "$work/Resources"'));
+const bulletin = native('bulletin/AirTransferBulletinDataProvider.m');
+const bulletinMake = native('bulletin/Makefile');
+const videosEntry = native('bulletin/AirTransferVideosBulletin.m');
+assert(videosEntry.includes('#define AIRTRANSFER_VIDEOS 1'));
+assert(videosEntry.includes('#include "AirTransferBulletinDataProvider.m"'));
+for (const [name,kind,dir] of [['AirTransferBulletin','Photos','Resources'],['AirTransferVideosBulletin','Videos','VideoResources']]) {
+  const plist = native('bulletin/'+dir+'/Info.plist');
+  const provider = 'AirTransfer'+kind+'BulletinProvider';
+  assert(plist.includes('<string>'+provider+'</string>'));
+  assert(plist.includes('<string>'+name+'</string>'));
+  assert(bulletin.includes('#define AirTransferAppBulletinProvider '+provider));
+  assert(bulletin.includes('#define AirTransferBulletinDispatcher AirTransfer'+kind+'BulletinDispatcher'));
+  assert(bulletin.includes('#define ProviderSection k'+kind+'SectionID'));
+  assert(bulletinMake.includes(name+'_FILES = '));
+  assert(tweak.includes('EnsureProvider(@"'+name+'.bundle")'));
+  assert(pack.includes('stage_bulletin '+name+' '+dir));
+  assert(pack.includes('Payload/AirTransfer7.app/daemon/'+name+'.bundle'));
+  assert(pack.includes('$debroot/System/Library/BulletinBoardPlugins/'+name+'.bundle'));
+}
+assert.match(bulletin, /if \(!payload \|\| !\[ResolveTargetApp\(payload\) isEqualToString:ProviderTarget\]\) return;\s*if \(unlink\(path.fileSystemRepresentation\) == 0\) \[self dispatchPayload:payload\]/);
+const publish = bulletin.slice(bulletin.lastIndexOf('- (void)publishRecord:'));
+assert.match(publish, /saveRecordsLocked[\s\S]*buildBulletinRequestFromRecord[\s\S]*BBDataProviderAddBulletinFn\)addSym\)\(self, req\)/);
+assert(!/kVideosSectionID|kPhotosSectionID|AIRTRANSFER_VIDEOS/.test(publish));
+assert(!/AirTransferBannerPresenter|SBBulletinBannerController|publishBulletin:destinations:|observer:addBulletin:/.test(tweak + bulletin));
+assert(bulletin.includes('return lastClearedInfo;'));
+assert.equal(app.displayName, "Air Transfer");
+assert.equal(info.match(/<key>CFBundleDisplayName<\/key>\s*<string>([^<]+)<\/string>/)?.[1], app.displayName);
 for (const value of [app.name, app.displayName, app.version, app.bundleId, app.minIosVersion]) {
   assert(info.includes('<string>' + value + '</string>'), value);
 }
@@ -58,13 +86,24 @@ const getterStart = launchHooks.indexOf('static id hook_SBApplicationIcon_badgeN
 const getterEnd = launchHooks.indexOf('static void hook_SBIconController_iconTapped');
 assert(getterStart > 0 && getterEnd > getterStart);
 const getter = launchHooks.slice(getterStart,getterEnd);
-assert(getter.includes('gBadgePort > 0 && IsTransferIcon(self)'));
+assert.match(getter, /if \(IsTransferIcon\(self\)\) \{\s*if \(gBadgePort <= 0\) return nil;/);
+assert(tweak.includes('gStopPending = (nextState == 0);'));
+assert(tweak.includes('gBadgePort = VisibleTransferPort(gBadgePort, gStopPending);'));
+assert(tweak.includes('port = VisibleTransferPort(port, gStopPending);'));
+assert(tweak.includes('if (gStopPending && syncVal != 0) return;'));
+assert(tweak.includes('gStopPending = (requested == 0 && LivePort() != 0);'));
+assert(native('tweak/PortBadge.h').includes('!stopping && livePort > 0 && livePort <= 65535 ? livePort : 0'));
+assert(tweak.includes('if (!IsTransferApplication(app)) return;'));
+assert(tweak.includes('SyncApplicationBadge(icon);'));
+assert(tweak.includes('@"setBadge:"') && tweak.includes('method_getArgumentType(setter, 2'));
+assert(tweak.includes('gBadgePort > 0 ? [NSString stringWithFormat:@"%d", gBadgePort] : nil'));
+assert(!tweak.includes('gTransferView'));
 assert(getter.includes('return [NSString stringWithFormat:@"%d", gBadgePort]'));
 assert(getter.includes('orig_SBApplicationIcon_badgeNumberOrString(self, _cmd)'));
 assert(!getter.includes('HandleAirTransferTweak'));
 assert(!/UILabel|LayoutPort|SBIconView|ATBadge|badge-mode/.test(tweak));
 assert(!/badge-mode|badge-choice|ATBadge/.test(daemon + read('assets/index.html')));
-console.log('Native decimal badge PASS: live port on AirTransfer7 only, original getter when stopped, no overlay');
+console.log('Native decimal badge PASS: live port on AirTransfer7 only, empty when stopped, original getter for other apps, no overlay');
 assert(!launchHooks.includes('kPhotosSectionID'));
 assert(launchHooks.includes('if (IsTransferIcon(icon))') && launchHooks.includes('HandleAirTransferTweak(icon);'));
 assert(launchHooks.includes('orig_SBIconController_iconTapped(self, _cmd, iconView)'));
@@ -109,7 +148,9 @@ function exercise(result: string) {
     meta:{host:'ios7'}, clearUploadStallTimer(){},clearTimeout(){},el(){return {};},
     fetchFileList(){},fetchSyncedAlbums(){},
     updateUploadPanel(text:string){panels.push(text);},
-    notifyIos7UploadComplete(title:string){notifications.push(title);},
+    notifyIos7UploadComplete(title:string, _body:string, _album:string, target:string, video:string){
+      notifications.push([title,target,video].join('|'));
+    },
     setTimeout(fn:Function){ticks.push(fn);return ticks.length;},
     XMLHttpRequest: class {
       status=200;
@@ -131,7 +172,7 @@ function exercise(result: string) {
   ticks.shift()!();
   assert.equal(notifications.length,0);
   while (ticks.length && polls < 10) ticks.shift()!();
-  assert.deepEqual(notifications,result==='success'?['视频']:result==='fallback'?['照片']:[]);
+  assert.deepEqual(notifications,result==='success'?['视频|videos|demo.mp4']:result==='fallback'?['照片|photos|']:[]);
   if(result==='wrong') assert.match(panels.at(-1)!,/无法确认/);
   if(result==='failed') assert.match(panels.at(-1)!,/失败 1/);
 }
